@@ -1,0 +1,70 @@
+# =============================================================================
+# PNS GLM pipeline - single configuration file
+# All paths and options live here; no path is hard-coded in the code.
+# On Windows, use single quotes around paths so backslashes are kept as-is.
+# Machine-specific values (your data folder) go in config.local.yaml, next to this file (not versioned), e.g.
+#   paths:
+#     data_root: 'C:\path\to\your\data'
+# =============================================================================
+
+paths:
+  data_root: 'path/to/your/data'        # folder containing Impulse_meas/ (set it in config.local.yaml)
+  impulse_dir: 'Impulse_meas'          # relative to data_root: one sub-folder per subject
+  subjects_info: 'subjects_info.xlsx'  # relative to data_root (Sex, Age, Height, Weight)
+  pns_excel: 'PNS_Martinos.xlsx'       # relative to data_root (used later for comparison)
+  output_dir: 'outputs'                # relative to this project folder
+
+parsing:
+  data_dir_name: 'pns_data'            # only .txt files directly inside this folder are read
+                                       # (pns_data_raw and anything else is ignored)
+  # What to do when a subject has several sessions for the same axis and rise time:
+  #   all    -> pool every pulse of every session (default)
+  #   latest -> keep only the most recent session (same rule as pns_to_excel.py)
+  pooling: all
+  # A file saved twice (same subject, axis, tau, date and identical pulses) would count its
+  # pulses twice under pooling=all. true -> keep the first copy only and flag it in the report.
+  drop_exact_duplicates: true
+  # NOTE: 'Gradient (mT/m)' is the amplitude of the NORM of the gradient vector (also for
+  # combined axes such as X+Y). The column is used as-is.
+
+quality:
+  min_subjects_per_axis: 5             # warn below this number of subjects on an axis
+  plausible:                           # values outside these ranges are flagged (not dropped)
+    age_years: [10, 100]
+    height_cm: [120, 230]
+    weight_kg: [30, 250]
+    bmi: [14, 50]
+
+model:
+  covariates: []                 # any of: age, sex, bmi   (e.g. [age, sex, bmi]); [] = no covariate
+  tau_interactions: true         # covariate x rise-time terms (covariates may change SR_min)
+  penalty: firth                 # population GLM: firth | auto (Firth only if separation) | none
+  random_intercept: false        # true = mixed-effects model (random intercept per subject)
+  n_quad: 15                     # adaptive Gauss-Hermite nodes (mixed model)
+  prior_sd: 100.0                # weak prior on scaled coefficients (mixed model; matters only under separation)
+  reference:                     # centring values for age / BMI; empty = mean over subjects of each fit
+    age: null
+    bmi: null
+
+lines:
+  n_boot: 200                    # subject-level bootstrap replicates (0 = none)
+  level: 0.95                    # confidence level of the bands
+  seed: 0
+  n_grid: 60                     # points of the G50(tau) curve
+
+scaling:                         # axis scaling BETWEEN subjects: predict a combined axis of a target subject from a reference subject
+  reference: each                # 'each' = every subject is the reference in turn, or one subject name
+  targets: [X+Y, X+Z, Y+Z]       # combined axes to predict
+  statuses: [ok, separated]      # individual sessions used; other statuses (no_stimulation, ...) are left out and listed
+  separated_value: midpoint      # separated session: midpoint of [highest No, lowest Yes] | g50 (Firth G50)
+  interpolate: true              # true: reference value = its least-squares straight line G = a + b*tau (never extrapolated); false: same rise times only
+  rules_shown: [no_scaling, geometric_mean, best_axis]   # rules drawn in the figures (no_scaling, factor_X, factor_Y, factor_Z,
+                                 # geometric_mean, arithmetic_mean, smallest, largest, best_axis)
+
+hardware:                        # gradient system limits (same values as the experiment GUI)
+  max_gradient_mTm: 200.0
+  max_slew_Tm_s: 900.0           # max reachable G at rise time tau = min(slew * tau, max_gradient)
+
+gui:
+  host: 127.0.0.1               # use 0.0.0.0 to open the app from another computer
+  port: 8050

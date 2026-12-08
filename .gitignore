@@ -1,0 +1,22 @@
+# Results contain participant data (demographics, every pulse): regenerate them locally, never commit them
+outputs/
+*.zip
+
+# Raw data and subject information
+pns_data/
+Impulse_meas/
+*.xlsx
+*.mat
+
+# Python / tools
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+.claude/
+.vscode/
+.idea/
+
+# Machine-specific settings and local results (paths, subject results)
+config.local.yaml
+RESULTS_local.md

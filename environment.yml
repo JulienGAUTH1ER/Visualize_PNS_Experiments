@@ -1,0 +1,20 @@
+# Dedicated conda environment (avoids the NumPy 2 / pyarrow / numexpr / openpyxl
+# conflicts of the base environment).
+# Create:   conda env create -f environment.yml
+# Activate: conda activate pns_glm
+name: pns_glm
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - numpy>=1.26
+  - pandas>=2.1
+  - scipy>=1.11
+  - openpyxl>=3.1
+  - pyyaml>=6.0
+  - matplotlib>=3.8
+  - pytest>=8.0
+  # Added in later steps (kept here so the environment is built once):
+  - statsmodels>=0.14
+  - plotly>=5.20
+  - dash>=2.16
