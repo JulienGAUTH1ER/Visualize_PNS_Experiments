@@ -377,6 +377,46 @@ def cmd_compare_berkeley(args) -> int:
     return 0
 
 
+def cmd_compare_variants(args) -> int:
+    """Variant axes (parsing.axis_variants, e.g. "X shift_20mm") against their base axis. CSV + figure in
+    <output_dir>/variants/."""
+    import numpy as np
+    from . import plots
+    from .axis_variants import EQUATIONS, compare_variant, variant_pairs
+    from .subject_curves import fit_all_sessions
+    cfg = load_config(args.config)
+    res = load_dataset(cfg)
+    if res.pulses.empty:
+        print("no pulse found"); return 1
+    pairs = variant_pairs(sorted(res.pulses["axis"].unique()))
+    if not pairs:
+        print("no variant axis (parsing.axis_variants in config.yaml)"); return 1
+    ses = fit_all_sessions(res.pulses, float((cfg.raw.get("lines", {}) or {}).get("level", 0.95)), with_ci=False)
+    out = cfg.ensure_output_dir() / "variants"
+    out.mkdir(exist_ok=True)
+    hw = dict(g_max=float((cfg.raw.get("hardware", {}) or {}).get("max_gradient_mTm", 200.0)),
+              slew_max=float((cfg.raw.get("hardware", {}) or {}).get("max_slew_Tm_s", 900.0)))
+    print("Equations")
+    for n, e in EQUATIONS:
+        print(f"  {n}: {e}")
+    for base, var in pairs:
+        c = compare_variant(res.pulses, ses, base, var, args.subjects)
+        m, tag = c["model"], var.replace(" ", "_").replace("+", "p")
+        print(f"\n== {var} vs {base}: subjects {', '.join(m['subjects']) or 'none'}, {m['n_pulses']} pulses, status "
+              f"{m['status']}")
+        if np.isfinite(m["wald_chi2"]):
+            print(f"   test of no effect: Wald chi2 = {m['wald_chi2']:.2f}, {m['df']} df, p = {m['p_value']:.4f}")
+        print(c["thresholds"].round(2).to_string(index=False))
+        print(m["effect"].round(2).to_string(index=False))
+        print(m["lines"].round(2).to_string(index=False))
+        c["thresholds"].to_csv(out / f"{tag}_thresholds.csv", index=False)
+        m["effect"].to_csv(out / f"{tag}_effect.csv", index=False)
+        m["lines"].to_csv(out / f"{tag}_lines.csv", index=False)
+        plots.plot_variant(c, out / f"{tag}.png", **hw)
+    print(f"\n-> {out}")
+    return 0
+
+
 def cmd_import_simulations(args) -> int:
     """MATLAB figures of simulated thresholds -> one CSV read by the GUI (simulations.file) + a summary."""
     from pathlib import Path
@@ -530,6 +570,10 @@ def main(argv=None) -> int:
     cb.add_argument("--age-min", type=float, default=0.0)
     cb.add_argument("--age-max", type=float, default=200.0)
     cb.set_defaults(func=cmd_compare_berkeley)
+    cv = sub.add_parser("compare-variants", help="variant axes (e.g. X shift_20mm) against their base axis")
+    cv.add_argument("--config", default=None)
+    cv.add_argument("--subjects", nargs="+", default=None)
+    cv.set_defaults(func=cmd_compare_variants)
     si = sub.add_parser("import-simulations", help="MATLAB .fig of simulated thresholds -> CSV used by the GUI")
     si.add_argument("--config", default=None)
     si.add_argument("--sources", nargs="+", default=None, help="folders of <model>_<axes>_axis.fig (default: simulations.sources)")

@@ -422,3 +422,34 @@ def plot_threshold_grid(pulses, thr, censored, lines, out, axes, mean=None, titl
     if title:
         fig.suptitle(title, x=0.01, ha="left", fontsize=12)
     fig.tight_layout(); fig.savefig(out, bbox_inches="tight"); plt.close(fig)
+
+
+def plot_variant(c, out, g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_PER_S):
+    """Variant axis vs base axis (`axis_variants.compare_variant`): session thresholds (triangles = threshold above
+    the highest gradient played) and the joint model's lines (solid = base, dashed = variant)."""
+    thr, m = c["thresholds"], c["model"]
+    fig, ax = plt.subplots(figsize=(8.4, 5.8))
+    x_max = max(600.0, float(thr["tau_us"].max()) + 150) if len(thr) else 600.0
+    _reachable_polygon(ax, x_max, g_max, slew_max)
+    for (axis, which), col, mk in zip(((c["base"], "base"), (c["variant"], "variant")), ("#1d4ed8", "#9333ea"),
+                                      ("o", "D")):
+        ok = thr[np.isfinite(thr[f"{which}_G_mTm"])]
+        dx = -5.0 if which == "base" else 5.0              # small horizontal offset: both visible at the same tau
+        ax.scatter(ok["tau_us"] + dx, ok[f"{which}_G_mTm"], s=60, marker=mk, color=col, zorder=5, label=f"{axis}: thresholds")
+        cen = thr[thr[f"{which}_status"].str.startswith("no stimulation")]
+        if len(cen):
+            ax.scatter(cen["tau_us"] + dx, [min(g_max, slew_max * t / 1000) for t in cen["tau_us"]], s=80, marker="^",
+                       facecolors="none", edgecolors=col, zorder=5, label=f"{axis}: no stimulation (above)")
+        cv = m["curves"]
+        if len(cv):
+            for i, (s, g) in enumerate(cv[cv["axis"] == axis].groupby("subject")):
+                ax.plot(g["tau_us"], g["G50_mTm"], color=col, lw=2, ls="-" if which == "base" else "--", zorder=4,
+                        label=f"{axis}: model" if i == 0 else None)
+    head = f"{c['variant']} vs {c['base']}"
+    if np.isfinite(m.get("wald_chi2", np.nan)):
+        head += f"\ntest of no effect: Wald chi2 = {m['wald_chi2']:.2f}, {m['df']} df, p = {m['p_value']:.3f}"
+    ax.set_title(head, loc="left", fontsize=10)
+    ax.set_xlim(0, x_max); ax.set_ylim(0, g_max * 1.2)
+    ax.set_xlabel("rise time (µs)"); ax.set_ylabel("gradient amplitude (mT/m)")
+    leg = ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=8.5)
+    fig.tight_layout(); fig.savefig(out, bbox_inches="tight", bbox_extra_artists=[leg]); plt.close(fig)

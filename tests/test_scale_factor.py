@@ -101,12 +101,13 @@ class TestSourcesAndBootstrap(unittest.TestCase):
     def test_same_sex_and_censored(self):
         rows = [("m1", "X", 50.0, 70.0, "ours", "M"), ("f1", "X", 50.0, 98.0, "ours", "F"),
                 ("u1", "X", 50.0, 10.0, "ours", None)]
-        cen = _sited([("m1", "X", 120.0, np.nan, "ours", "M"), ("m1", "X", 1000.0, np.nan, "ours", "M")])
+        cen = _sited([("m1", "X", 120.0, np.nan, "ours", "M"), ("m1", "X", 1000.0, np.nan, "ours", "M")]).assign(
+            status="no_stimulation", g_max=200.0)
         r = scale_factor(_sited(rows), SIM, "same_sex", ["X"], same_sex_models={"M": "M", "F": "F"}, censored=cen)
         self.assertAlmostEqual(r["alpha"], 0.7)          # 70 / 100 (M) and 98 / 140 (F); u1 has no model
         self.assertEqual(set(r["points"]["model"]), {"M", "F"})
         # censored session inside the simulated rise times counted, the one at 1000 us not
-        self.assertEqual(r["by_source"].iloc[0]["n_censored_left_out"], 1)
+        self.assertEqual(r["by_source"].iloc[0]["n_censored"], 1)
         with self.assertRaises(ValueError):
             scale_factor(_sited(rows), SIM, "same_sex", ["X"], pool="mean", same_sex_models={"M": "M"})
 
@@ -115,6 +116,41 @@ class TestSourcesAndBootstrap(unittest.TestCase):
                 ("b1", "X", 50.0, 50.0, "Berkeley", "M")]
         p = measured_points(_sited(rows), ["X"], None, "mean")
         self.assertEqual(sorted(p["G_meas_mTm"]), [50.0, 70.0])
+
+
+class TestCensored(unittest.TestCase):
+    def test_tobit_without_censoring_is_the_mean(self):
+        from pns_glm.scale_factor import _tobit
+        y = np.log([0.6, 0.7, 0.8])
+        self.assertAlmostEqual(_tobit(y)[0], y.mean())
+
+    def test_tobit_recovers_mean_under_censoring(self):
+        # fictitious: log ratios ~ N(log 0.7, 0.2^2); values above log 0.8 only known to be above it
+        from pns_glm.scale_factor import _tobit
+        rng = np.random.default_rng(4)
+        y = rng.normal(np.log(0.7), 0.2, 4000)
+        c = np.log(0.8)
+        mu, sd = _tobit(y[y <= c], lo=np.full((y > c).sum(), c))
+        self.assertAlmostEqual(mu, np.log(0.7), delta=0.02)
+        self.assertAlmostEqual(sd, 0.2, delta=0.02)
+        self.assertLess(y[y <= c].mean(), mu - 0.05)           # leaving them out biases low
+
+    def test_censored_method_raises_alpha(self):
+        rows = [(f"s{i}", "X", 50.0, g, "ours", "M") for i, g in enumerate((60.0, 65.0, 70.0, 75.0))]
+        cen = _sited([("s9", "X", 50.0, np.nan, "ours", "M")]).assign(status="no_stimulation", g_max=90.0)
+        g = scale_factor(_sited(rows), SIM, "M", ["X"], censored=cen)
+        c = scale_factor(_sited(rows), SIM, "M", ["X"], censored=cen, method="censored", n_boot=50)
+        self.assertGreater(c["alpha"], g["alpha"])
+        self.assertEqual(c["n_censored"], 1)
+        self.assertEqual(c["by_source"].iloc[0]["n_censored"], 1)
+        self.assertTrue(c["by_source"].iloc[0]["alpha_lo"] <= c["by_source"].iloc[0]["alpha_hi"])
+        below = _sited([("s8", "X", 50.0, np.nan, "ours", "M")]).assign(status="all_stimulation", g_min=20.0, g_max=200.0)
+        lo = scale_factor(_sited(rows), SIM, "M", ["X"], censored=below, method="censored")
+        self.assertLess(lo["alpha"], g["alpha"])                # stimulated from 20 mT/m: pulls alpha down
+        with self.assertRaises(ValueError):
+            scale_factor(_sited(rows), SIM, "M", ["X"], pool="mean", method="censored")
+        # a subject with only censored sessions is a subject of the bootstrap too
+        self.assertEqual(c["by_source"].iloc[0]["n_subjects"], 5)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,12 @@
 * Prediction of an axis: G_pred(axis, tau) = alpha * G_sim(axis, tau).
   Error on an axis = typical relative error 100 * (exp(sqrt(mean(log(G_meas / G_pred)^2))) - 1) %.
   Leave-one-axis-out (axes used for alpha only): alpha re-estimated without that axis, then the same error.
+* Method "censored" (Tobit, pool "subjects" only): the sessions without a threshold are USED instead of left out.
+      log(G_meas / G_sim) = log(alpha) + e,   e ~ Normal(0, sigma^2)
+  maximum likelihood over (log alpha, sigma) with the thresholds (density) and the censored sessions (probability):
+  no_stimulation / No_PNS up to g_max -> P(threshold > g_max); all_stimulation from g_min -> P(threshold < g_min).
+  Without censored sessions it gives the same alpha as the geometric mean. sd_log is then sigma.
+  Per-axis "ratio on the axis" and leave-one-axis-out use the same estimator; errors use the thresholds only.
 * Uncertainty (pool "subjects", n_boot > 0): bootstrap over the subjects, resampled with replacement WITHIN each source;
   95 % percentile intervals of alpha per source, of the per-axis ratios, and of alpha_ours / alpha_Berkeley (on the
   axes both sources have), with a two-sided bootstrap p-value 2 * min(P(d <= 0), P(d >= 0)), d = log of that ratio.
@@ -24,23 +30,29 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from scipy.special import log_ndtr
+
 from .axes import axis_sort_key
 from .simulations import simulation_mean, simulation_min
 
 MEAN_REFERENCE = "mean"
 SAME_SEX = "same_sex"
 POOLS = ("subjects", "mean")
+METHODS = ("geometric", "censored")
 OURS = "ours"
 POINT_COLUMNS = ["site", "axis", "tau_us", "source", "n_subjects", "model", "G_meas_mTm", "G_sim_mTm", "ratio"]
 AXIS_COLUMNS = ["axis", "used_for_alpha", "n_points", "alpha_axis", "error_pct", "alpha_without_axis",
                 "error_without_axis_pct"]
-SOURCE_COLUMNS = ["site", "n_subjects", "n_points", "n_censored_left_out", "alpha", "alpha_lo", "alpha_hi"]
+SOURCE_COLUMNS = ["site", "n_subjects", "n_points", "n_censored", "alpha", "alpha_lo", "alpha_hi"]
+CENSORED_COLUMNS = ["site", "axis", "tau_us", "source", "model", "direction", "bound_mTm", "G_sim_mTm"]
 DIFF_COLUMNS = ["axes", "alpha_ours", "alpha_berkeley", "ratio_ours_to_berkeley", "ratio_lo", "ratio_hi", "p_bootstrap"]
 EQUATIONS = [
     ("scale factor", "alpha = exp( mean over points of log(G_meas / G_sim) )"),
     ("scaled simulation", "G_pred(axis, tau) = alpha * G_sim(axis, tau)"),
     ("error on an axis", "100 * (exp( sqrt( mean of log(G_meas / G_pred)^2 ) ) - 1)  %"),
     ("leave-one-axis-out", "alpha estimated without the axis, then the same error on that axis"),
+    ("censored method", "log(G_meas / G_sim) = log(alpha) + e, e ~ N(0, sigma^2); likelihood: thresholds -> density, "
+                        "no stimulation up to g_max -> P(G > g_max), stimulation from g_min -> P(G < g_min)"),
     ("95 % interval", "bootstrap over the subjects within each source, 2.5 and 97.5 percentiles"),
     ("difference of sources", "alpha_ours / alpha_Berkeley on the axes both have; p = 2 min(P(d <= 0), P(d >= 0)), "
                               "d = log ratio over the bootstrap replicates"),
@@ -140,6 +152,69 @@ def _err(r, alpha) -> float:
     return float(100 * (np.exp(np.sqrt(np.mean(np.log(r / alpha) ** 2))) - 1))
 
 
+def _tobit(y, lo=(), hi=(), max_iter: int = 60) -> tuple:
+    """Maximum likelihood (mu, sigma) of y ~ N(mu, sigma^2) with exact values `y`, values known to be ABOVE `lo` and
+    values known to be BELOW `hi` (all on the log scale). Newton steps on (mu, log sigma), analytic gradient,
+    finite-difference Hessian. (nan, nan) with fewer than 2 exact values."""
+    y, lo, hi = (np.asarray(v, float) for v in (y, lo, hi))
+    if len(y) < 2:
+        return np.nan, np.nan
+    if not len(lo) and not len(hi):
+        return float(y.mean()), float(max(y.std(), 1e-6))
+
+    def ll_grad(th):
+        mu, s = th
+        sg = np.exp(s)
+        z = (y - mu) / sg
+        ll = np.sum(-s - 0.5 * z * z)
+        g = np.array([np.sum(z) / sg, np.sum(-1 + z * z)])
+        if len(lo):
+            a = (mu - lo) / sg
+            la = log_ndtr(a)
+            lam = np.exp(-0.5 * a * a - 0.5 * np.log(2 * np.pi) - la)
+            ll += la.sum()
+            g += [np.sum(lam) / sg, np.sum(-lam * a)]
+        if len(hi):
+            b = (hi - mu) / sg
+            lb = log_ndtr(b)
+            lam = np.exp(-0.5 * b * b - 0.5 * np.log(2 * np.pi) - lb)
+            ll += lb.sum()
+            g += [-np.sum(lam) / sg, np.sum(-lam * b)]
+        return float(ll), g
+
+    th = np.array([y.mean(), np.log(max(y.std(), 0.05))])
+    cur, g = ll_grad(th)
+    for _ in range(max_iter):
+        h = 1e-5
+        H = np.column_stack([(ll_grad(th + d)[1] - ll_grad(th - d)[1]) / (2 * h) for d in np.eye(2) * h])
+        try:
+            step = -np.linalg.solve(H, g)
+        except np.linalg.LinAlgError:
+            step = g * 0.1
+        if not np.all(np.isfinite(step)) or g @ step <= 0:          # not an ascent direction: gradient step
+            step = g * 0.1
+        step = np.clip(step, -1.0, 1.0)
+        t = 1.0
+        while t > 1e-8:
+            new, ng = ll_grad(th + t * step)
+            if np.isfinite(new) and new >= cur - 1e-12:
+                break
+            t /= 2
+        th, cur, g = th + t * step, new, ng
+        if np.abs(t * step).max() < 1e-9:
+            break
+    return float(th[0]), float(np.exp(th[1]))
+
+
+def _est(ratios, cen=None, method: str = "geometric") -> float:
+    """alpha from the ratios G_meas / G_sim (+ censored rows: columns direction, L = log(bound / G_sim))."""
+    r = np.asarray(ratios, float)
+    if method != "censored" or cen is None or not len(cen):
+        return _gm(r)
+    mu, _ = _tobit(np.log(r), cen.loc[cen["direction"] == "above", "L"], cen.loc[cen["direction"] == "below", "L"])
+    return float(np.exp(mu)) if np.isfinite(mu) else np.nan
+
+
 def _pct(x) -> tuple:
     x = np.asarray(x, float)
     x = x[np.isfinite(x)]
@@ -148,13 +223,18 @@ def _pct(x) -> tuple:
 
 def scale_factor(thresholds: pd.DataFrame, sim: pd.DataFrame, reference: str, axes, subjects=None,
                  pool: str = "subjects", eval_axes=None, n_boot: int = 0, seed: int = 0, same_sex_models=None,
-                 censored: pd.DataFrame | None = None) -> dict:
+                 censored: pd.DataFrame | None = None, method: str = "geometric") -> dict:
     """alpha estimated on `axes` from every source of `thresholds`; errors on `eval_axes` (default: every axis with
-    measured thresholds). `censored`: sessions without a threshold (no_stimulation / No_PNS), only counted.
+    measured thresholds). `censored`: sessions without a threshold (columns subject, axis, tau_us, site, sex, status
+    no_stimulation | all_stimulation, g_max, g_min): counted with method "geometric", used with method "censored".
     Returns dict(alpha, n_points, n_axes, sd_log, tau_trend_pct_per_100us, points, per_axis, by_source, difference,
     status, ...)."""
     if reference == SAME_SEX and pool != "subjects":
         raise ValueError("the same-sex reference needs every subject's thresholds (pool 'subjects')")
+    if method not in METHODS:
+        raise ValueError(f"method must be one of {METHODS}")
+    if method == "censored" and pool != "subjects":
+        raise ValueError("the censored method needs every subject's thresholds (pool 'subjects')")
     axes = list(axes)
     t = _prepare(thresholds)
     all_axes = sorted(set(axes) | set(eval_axes if eval_axes is not None else t["axis"].unique()), key=axis_sort_key)
@@ -174,8 +254,13 @@ def scale_factor(thresholds: pd.DataFrame, sim: pd.DataFrame, reference: str, ax
     pts["ratio"] = pts["G_meas_mTm"] / pts["G_sim_mTm"] if len(pts) else []
     pts = pts.reindex(columns=POINT_COLUMNS).reset_index(drop=True)
     fit = pts[pts["axis"].isin(axes)]
-    alpha = _gm(fit["ratio"])
+    cen = _censored_rows(censored, sim, reference, same_sex_models, all_axes, subjects)
+    cfit = cen[cen["axis"].isin(axes)]
+    alpha = _est(fit["ratio"], cfit, method)
     lr = np.log(fit["ratio"].to_numpy(float)) if len(fit) else np.array([])
+    sd = float(lr.std()) if len(lr) else np.nan
+    if method == "censored" and len(cfit):
+        sd = _tobit(lr, cfit.loc[cfit["direction"] == "above", "L"], cfit.loc[cfit["direction"] == "below", "L"])[1]
     trend = np.nan
     if fit["tau_us"].nunique() > 1:
         trend = float(100 * (np.exp(np.polyfit(fit["tau_us"].to_numpy(float), lr, 1)[0] * 100) - 1))
@@ -187,39 +272,113 @@ def scale_factor(thresholds: pd.DataFrame, sim: pd.DataFrame, reference: str, ax
             continue
         used = a in axes
         rest = fit[fit["axis"] != a]
-        a_wo = _gm(rest["ratio"]) if used and len(rest) else np.nan
-        row = dict(axis=a, used_for_alpha=used, n_points=len(g), alpha_axis=_gm(g["ratio"]),
+        a_wo = _est(rest["ratio"], cfit[cfit["axis"] != a], method) if used and len(rest) else np.nan
+        row = dict(axis=a, used_for_alpha=used, n_points=len(g), alpha_axis=_est(g["ratio"], cen[cen["axis"] == a], method),
                    error_pct=_err(g["ratio"], alpha), alpha_without_axis=a_wo,
                    error_without_axis_pct=_err(g["ratio"], a_wo) if used else np.nan)
         for s in sites:
-            row[f"ratio_{s}"] = _gm(g.loc[g["site"] == s, "ratio"])
+            row[f"ratio_{s}"] = _est(g.loc[g["site"] == s, "ratio"], cen[(cen["axis"] == a) & (cen["site"] == s)], method)
         rows.append(row)
     per_axis = pd.DataFrame(rows, columns=AXIS_COLUMNS + [f"ratio_{s}" for s in sites])
 
-    # censored sessions inside the simulated range of the fit axes, per source (counted, never used)
-    n_cen = {}
-    if censored is not None and len(censored):
-        c = _prepare(censored)
-        c = c[c["axis"].isin(axes)]
-        if subjects is not None:
-            c = c[c["subject"].isin(list(subjects))]
-        if len(c):
-            c = _with_sim(c, sim, reference if reference != SAME_SEX else SAME_SEX, same_sex_models)
-            n_cen = c[np.isfinite(c["G_sim_mTm"])].groupby("site").size().to_dict()
+    # censored sessions inside the simulated range of the fit axes, per source (counted; used by method "censored")
+    n_cen = cfit.groupby("site").size().to_dict() if len(cfit) else {}
 
-    by_source, difference, boot_axis = _bootstrap(fit, pts, sites, axes, pool, n_boot, seed)
+    if method == "censored":
+        by_source, difference, boot_axis = _bootstrap_censored(fit, cfit, sites, axes, n_boot, seed)
+    else:
+        by_source, difference, boot_axis = _bootstrap(fit, pts, sites, axes, pool, n_boot, seed)
     if len(by_source):
-        by_source["n_censored_left_out"] = by_source["site"].map(lambda s: int(n_cen.get(s, 0)))
+        by_source["n_censored"] = by_source["site"].map(lambda s: int(n_cen.get(s, 0)))
         by_source = by_source.reindex(columns=SOURCE_COLUMNS)
     if len(per_axis) and boot_axis:
         for s in sites:
             per_axis[f"ratio_{s}_lo"] = per_axis["axis"].map(lambda a: boot_axis.get((s, a), (np.nan, np.nan))[0])
             per_axis[f"ratio_{s}_hi"] = per_axis["axis"].map(lambda a: boot_axis.get((s, a), (np.nan, np.nan))[1])
     return dict(alpha=alpha, n_points=len(fit), n_axes=int(fit["axis"].nunique()),
-                sd_log=float(lr.std()) if len(lr) else np.nan, tau_trend_pct_per_100us=trend,
-                points=pts, per_axis=per_axis, by_source=by_source, difference=difference, reference=reference,
+                sd_log=sd, tau_trend_pct_per_100us=trend, method=method, n_censored=len(cfit),
+                points=pts, censored=cen.reindex(columns=CENSORED_COLUMNS), per_axis=per_axis, by_source=by_source,
+                difference=difference, reference=reference,
                 pool=pool, axes=axes, sites=sites, n_boot=n_boot if pool == "subjects" else 0,
-                status="ok" if len(fit) else "no_points")
+                status="ok" if len(fit) and np.isfinite(alpha) else "no_points")
+
+
+def _censored_rows(censored, sim, reference, same_sex_models, axes, subjects) -> pd.DataFrame:
+    """Censored sessions with their bound: no_stimulation -> above g_max, all_stimulation -> below g_min; only
+    inside the simulated rise times. Adds L = log(bound / G_sim)."""
+    cols = CENSORED_COLUMNS + ["L"]
+    if censored is None or not len(censored):
+        return pd.DataFrame(columns=cols)
+    c = _prepare(censored)
+    c = c[c["axis"].isin(list(axes))]
+    if subjects is not None:
+        c = c[c["subject"].isin(list(subjects))]
+    if "status" not in c:
+        c["status"] = "no_stimulation"
+    c = c[c["status"].isin(["no_stimulation", "all_stimulation"])]
+    if not len(c):
+        return pd.DataFrame(columns=cols)
+    c = _with_sim(c, sim, reference, same_sex_models)
+    above = c["status"] == "no_stimulation"
+    bound = np.where(above, c["g_max"] if "g_max" in c else np.nan, c["g_min"] if "g_min" in c else np.nan)
+    out = pd.DataFrame(dict(site=c["site"], axis=c["axis"], tau_us=c["tau_us"], source=c["subject"], model=c["model"],
+                            direction=np.where(above, "above", "below"), bound_mTm=bound.astype(float),
+                            G_sim_mTm=c["G_sim_mTm"].astype(float)))
+    out = out[np.isfinite(out["G_sim_mTm"]) & (out["bound_mTm"] > 0)].copy()
+    out["L"] = np.log(out["bound_mTm"] / out["G_sim_mTm"])
+    return out.reindex(columns=cols).reset_index(drop=True)
+
+
+def _bootstrap_censored(fit, cfit, sites, axes, n_boot, seed):
+    """As `_bootstrap`, for the censored method: subjects resampled within each source, the censored estimator refitted
+    on each replicate (alpha per source and ours / Berkeley difference; per-axis ratio intervals are not computed)."""
+    src = [dict(site=s, n_subjects=len(set(fit.loc[fit["site"] == s, "source"]) | set(cfit.loc[cfit["site"] == s, "source"])),
+                n_points=int((fit["site"] == s).sum()),
+                alpha=_est(fit.loc[fit["site"] == s, "ratio"], cfit[cfit["site"] == s], "censored"),
+                alpha_lo=np.nan, alpha_hi=np.nan) for s in sites]
+    by_source = pd.DataFrame(src)
+    difference = pd.DataFrame(columns=DIFF_COLUMNS)
+    if n_boot <= 0 or not len(fit):
+        return by_source, difference, {}
+    rng = np.random.default_rng(seed)
+    common = [a for a in axes if all(((fit["axis"] == a) & (fit["site"] == s)).any() for s in (OURS, "Berkeley"))]
+    sets = [(" ".join(common), common)] + ([(a, [a]) for a in common] if len(common) > 1 else [])
+    reps = {}
+    for s in sites:
+        f, c = fit[fit["site"] == s], cfit[cfit["site"] == s]
+        subs = sorted(set(f["source"]) | set(c["source"]))        # subjects with only censored sessions included
+        fi = {x: np.flatnonzero(f["source"].to_numpy() == x) for x in subs}
+        ci = {x: np.flatnonzero(c["source"].to_numpy() == x) for x in subs}
+        fr, fa = np.log(f["ratio"].to_numpy(float)), f["axis"].to_numpy()
+        cl, cd, ca = c["L"].to_numpy(float), c["direction"].to_numpy(), c["axis"].to_numpy()
+        keys = [("all", None)] + ([(lab, cols) for lab, cols in sets] if s in (OURS, "Berkeley") and common else [])
+        out = {k: np.full(n_boot, np.nan) for k, _ in keys}
+        for b in range(n_boot):
+            pick = rng.integers(0, len(subs), len(subs))
+            ii = np.concatenate([fi[subs[k]] for k in pick])
+            jj = np.concatenate([ci[subs[k]] for k in pick]) if len(c) else np.array([], int)
+            for k, cols in keys:
+                m1 = np.ones(len(ii), bool) if cols is None else np.isin(fa[ii], cols)
+                m2 = np.ones(len(jj), bool) if cols is None else np.isin(ca[jj], cols)
+                y, L, D = fr[ii][m1], cl[jj][m2], cd[jj][m2]
+                out[k][b] = _tobit(y, L[D == "above"], L[D == "below"])[0]
+        reps[s] = out
+        lo, hi = _pct(np.exp(out["all"]))
+        by_source.loc[by_source["site"] == s, ["alpha_lo", "alpha_hi"]] = [lo, hi]
+    if OURS in reps and "Berkeley" in reps and common:
+        rows = []
+        for lab, cols in sets:
+            d = reps[OURS][lab] - reps["Berkeley"][lab]
+            d = d[np.isfinite(d)]
+            fo, fb = fit[fit["axis"].isin(cols) & (fit["site"] == OURS)], fit[fit["axis"].isin(cols) & (fit["site"] == "Berkeley")]
+            co, cb = cfit[cfit["axis"].isin(cols) & (cfit["site"] == OURS)], cfit[cfit["axis"].isin(cols) & (cfit["site"] == "Berkeley")]
+            ao, ab_ = _est(fo["ratio"], co, "censored"), _est(fb["ratio"], cb, "censored")
+            lo, hi = _pct(np.exp(d))
+            rows.append(dict(axes=lab, alpha_ours=ao, alpha_berkeley=ab_, ratio_ours_to_berkeley=ao / ab_,
+                             ratio_lo=lo, ratio_hi=hi,
+                             p_bootstrap=min(1.0, 2 * min(np.mean(d <= 0), np.mean(d >= 0))) if len(d) else np.nan))
+        difference = pd.DataFrame(rows, columns=DIFF_COLUMNS)
+    return by_source, difference, {}
 
 
 def _bootstrap(fit, pts, sites, axes, pool, n_boot, seed):

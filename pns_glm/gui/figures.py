@@ -320,3 +320,40 @@ def subject_curves_figure(d_subject, sessions, hw, title="") -> go.Figure:
     fig.update_layout(template="plotly_white", height=330 * rows + 90, margin=dict(l=60, r=20, t=90, b=50),
                       title=dict(text=title, x=0.01))
     return fig
+
+
+VARIANT_COLS = ("#1d4ed8", "#9333ea")          # base axis, variant axis
+
+
+def variant_figure(c: dict, hw) -> go.Figure:
+    """Base axis vs variant axis (e.g. X vs "X shift_20mm"): session thresholds (circles; triangles = threshold above
+    the highest gradient played) and the joint model's threshold lines (solid = base, dashed = variant)."""
+    fig = go.Figure()
+    thr, m = c["thresholds"], c["model"]
+    x_max = max(600.0, float(thr["tau_us"].max()) + 150) if len(thr) else 600.0
+    _reach(fig, x_max, hw["g_max"], hw["slew_max"])
+    for (ax, which), col, sym in zip(((c["base"], "base"), (c["variant"], "variant")), VARIANT_COLS,
+                                     ("circle", "diamond")):
+        ok = thr[np.isfinite(thr[f"{which}_G_mTm"])]
+        dx = -5.0 if which == "base" else 5.0              # small horizontal offset: both visible at the same tau
+        fig.add_trace(go.Scatter(x=ok["tau_us"] + dx, y=ok[f"{which}_G_mTm"], mode="markers", name=f"{ax}: thresholds",
+                                 marker=dict(symbol=sym, size=11, color=col), customdata=ok["subject"],
+                                 hovertemplate="%{customdata}<br>%{y:.1f} mT/m<extra>" + ax + "</extra>"))
+        cen = thr[thr[f"{which}_status"].str.startswith("no stimulation")]
+        if len(cen):
+            gm = [min(hw["g_max"], hw["slew_max"] * t / 1000) for t in cen["tau_us"]]
+            fig.add_trace(go.Scatter(x=cen["tau_us"] + dx, y=gm, mode="markers", name=f"{ax}: no stimulation (above)",
+                                     marker=dict(symbol="triangle-up-open", size=12, color=col),
+                                     customdata=cen["subject"],
+                                     hovertemplate="%{customdata}<br>no stimulation at %{x:.0f} µs<extra></extra>"))
+        cv = m["curves"]
+        if len(cv):
+            for s, g in cv[cv["axis"] == ax].groupby("subject"):
+                fig.add_trace(go.Scatter(x=g["tau_us"], y=g["G50_mTm"], mode="lines", name=f"{ax}: model ({s})",
+                                         line=dict(color=col, width=2.5, dash="solid" if which == "base" else "dash"),
+                                         hovertemplate=f"{s} {ax}<br>%{{x:.0f}} µs: %{{y:.1f}} mT/m<extra></extra>"))
+    fig.update_layout(**{**BASE, "legend": dict(orientation="v", x=1.02)}, height=520,
+                      title=dict(text=f"{c['variant']} vs {c['base']}", x=0.01),
+                      xaxis=dict(title="rise time (µs)", range=[0, x_max]),
+                      yaxis=dict(title="gradient amplitude (mT/m)", range=[0, hw["g_max"] * 1.2]))
+    return fig

@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 from dash import Dash, Input, Output, State, dash_table, dcc, html, no_update
 
-from .figures import add_berkeley, add_mean_threshold_lines, add_scaled_simulation, add_simulation_mean, add_simulations, line_figure, subject_curves_figure, subject_lines_figure
+from .figures import variant_figure, add_berkeley, add_mean_threshold_lines, add_scaled_simulation, add_simulation_mean, add_simulations, line_figure, subject_curves_figure, subject_lines_figure
 from .state import Dataset, make_selection
 
 SEL = [("axis", "value"), ("subjects", "value"), ("sexes", "value"), ("age_range", "value"),
@@ -23,7 +23,7 @@ SEL = [("axis", "value"), ("subjects", "value"), ("sexes", "value"), ("age_range
        ("age", "value"), ("sex", "value"), ("bmi", "value")]
 SEL_NAMES = [n for n, _ in SEL]
 VIEW = [("show", "value"), ("methods", "value"), ("subj_view", "value"), ("tab", "value"), ("sim_models", "value"), ("sim_mean", "value"),
-        ("scale_ref", "value"), ("scale_axes", "value"), ("scale_pool", "value"), ("scale_source", "value"),
+        ("scale_ref", "value"), ("scale_axes", "value"), ("scale_pool", "value"), ("scale_source", "value"), ("scale_method", "value"),
         ("berk_show", "value")]
 VIEW_NAMES = [n for n, _ in VIEW]
 
@@ -106,7 +106,8 @@ def _scale(ds: Dataset, sel, v):
         return None
     source = v.get("scale_source") or "ours"
     pool = v.get("scale_pool") or "subjects"
-    forced = ref == SAME_SEX and pool != "subjects"
+    method = v.get("scale_method") or "geometric"
+    forced = (ref == SAME_SEX or method == "censored") and pool != "subjects"
     if forced:
         pool = "subjects"
     subs = ds.select_subjects_any(v.get("subjects"), v.get("sexes"), v.get("age_range"))
@@ -116,7 +117,7 @@ def _scale(ds: Dataset, sel, v):
         ar = v.get("age_range")
         ar = ar if ar and (ar[0] > full[0] or ar[1] < full[1]) else None
         bsubs = select_berkeley_subjects(ds.berk, v.get("sexes"), ar)
-    res = ds.scale_factor(ref, v.get("scale_axes") or [], subs, pool, source, bsubs)
+    res = ds.scale_factor(ref, v.get("scale_axes") or [], subs, pool, source, bsubs, method=method)
     ok = np.isfinite(res["alpha"])
     if ref == SAME_SEX:
         m = ds.scale_options()["same_sex_models"]
@@ -199,7 +200,42 @@ def _line_children(ds, sel, v):
                                                                  v.get("age_range")))
     if "scale" in r:
         out += _scale_children(r["scale"], sel.axis)
+    from ..axis_variants import variant_pairs
+    subs = ds.select_subjects_any(v.get("subjects"), v.get("sexes"), v.get("age_range"))
+    for base, var in variant_pairs(ds.axes()):
+        if sel.axis in (base, var):
+            out += _variant_children(ds.variant_comparison(base, var, subs), ds.hw)
     return out
+
+
+def _variant_children(c, hw) -> list:
+    """Variant axis (e.g. X shift_20mm) vs its base axis: figure, test, tables."""
+    from ..axis_variants import EQUATIONS
+    m = c["model"]
+    title = html.H4(f"{c['variant']} compared with {c['base']}", style=H)
+    if m["status"] in ("no_subject_on_both_axes", "no_variation"):
+        return [title, _notes([f"No subject with pulses on both {c['base']} and {c['variant']} (after the filters)."
+                               if m["status"] == "no_subject_on_both_axes" else "All pulses give the same answer: no model."])]
+    eq = html.Ul([html.Li([html.B(n + ": "), html.Code(e)]) for n, e in EQUATIONS],
+                 style={"fontSize": "13px", "margin": "4px 0"})
+    head = (f"Subjects on both axes: {', '.join(m['subjects'])} · {m['n_pulses']} pulses · test of no effect: "
+            f"Wald χ² = {m['wald_chi2']:.2f}, {m['df']} df, p = {m['p_value']:.3f}")
+    notes = ["Same steepness of the 0/1 curves on both axes (assumption); one intercept per subject; the effect of the "
+             "variant is common to the subjects. Firth penalty; 95 % intervals by the delta method.",
+             "Thresholds table: ok -> G50, separated -> middle of [highest No, lowest Yes]; ratio = variant / base when "
+             "both are known."]
+    if m["status"] == "slope_not_positive":
+        notes.append("The fitted steepness is not positive: the model is not usable.")
+    if m["df"] == 1:
+        notes.append("The variant axis has a single rise time: the effect is a constant shift (c1 left out).")
+    return [title, html.Div(head, style={"fontWeight": 600}), _graph(variant_figure(c, hw)),
+            html.Div("Equations used", style={"fontWeight": 600}), eq, _notes(notes, "#374151"),
+            html.Div("Effect of the variant on the threshold (G50 variant - G50 base)",
+                     style={"fontWeight": 600, "marginTop": "6px"}), _table(m["effect"].round(2)),
+            html.Div("Threshold lines of the model", style={"fontWeight": 600, "marginTop": "6px"}),
+            _table(m["lines"].round(2)),
+            html.Div("Session thresholds", style={"fontWeight": 600, "marginTop": "6px"}),
+            _table(c["thresholds"].round(2), 12, True)]
 
 
 def _berk_compare_children(c) -> list:
@@ -280,8 +316,13 @@ def _scale_children(sc: dict, axis: str) -> list:
     notes = [f"Reference: simulation {sc['reference']} (lowest simulated threshold, gradient norm). "
              f"Axes used for α: {', '.join(res['axes']) or 'none'}. Measured data: {'; '.join(who)} ({pool}).",
              "Measured thresholds: status ok (G50) and separated (middle of [highest No, lowest Yes]); Berkeley: its "
-             "values. no_stimulation / No_PNS are left out (counted below): α is biased low by leaving out the least "
-             "sensitive. Only rise times inside the simulated range are used (no extrapolation).",
+             "values. Only rise times inside the simulated range are used (no extrapolation).",
+             ("Censored method (Tobit): the sessions without a threshold are used: no stimulation up to g_max -> "
+              "threshold above g_max, stimulation from the lowest gradient -> threshold below it "
+              f"({res.get('n_censored', 0)} such sessions). Per-axis ratio intervals are not computed with this method."
+              if res.get("method") == "censored" else
+              "Geometric mean: no_stimulation / No_PNS (and all_stimulation) are left out (counted below): α is biased "
+              "low by leaving out the least sensitive. The censored method uses them."),
              "Berkeley has only X, Y, Z: combined axes come from our data only."]
     if res.get("no_model"):
         notes.append(f"Left out (sex unknown, no model to compare with): {', '.join(res['no_model'])}.")
@@ -289,16 +330,19 @@ def _scale_children(sc: dict, axis: str) -> list:
         notes.append("Bootstrap over our subjects: with this few subjects the interval of our α is too narrow "
                      "(it cannot show the spread between people).")
     if sc["forced_pool"]:
-        notes.append("Same-sex reference: every subject's thresholds are used (the mean of the subjects is not "
-                     "possible when subjects are compared with different models).")
+        notes.append("Same-sex reference / censored method: every subject's thresholds are used (the mean of the "
+                     "subjects is not possible).")
     if res["pool"] == "mean" and sc["source"] != "ours":
         notes.append("Mean of the subjects: per source, kept only where EVERY selected subject has a threshold "
                      "(few Berkeley points).")
     if res["status"] != "ok":
         notes.append("No measured threshold on the chosen axes inside the simulated rise times: no factor.")
         return [html.H4("Scale factor simulation → measurement", style=H), _notes(notes, "#92400e")]
-    head = (f"α = {res['alpha']:.3f}  ·  {res['n_points']} points on {res['n_axes']} axis/axes  ·  "
-            f"SD of log ratios = {res['sd_log']:.3f}  ·  change of the ratio with rise time: "
+    cens = res.get("method") == "censored"
+    head = (f"α = {res['alpha']:.3f} ({'censored estimate' if cens else 'geometric mean'})  ·  {res['n_points']} "
+            f"points{' + ' + str(res.get('n_censored', 0)) + ' censored sessions' if cens else ''} on {res['n_axes']} "
+            f"axis/axes  ·  {'σ (Tobit)' if cens else 'SD of log ratios'} = {res['sd_log']:.3f}  ·  "
+            f"change of the ratio with rise time: "
             f"{_fmt(res['tau_trend_pct_per_100us'], 1)} % per 100 µs")
     if not sc["curves"]:
         notes.append(f"Axis {axis} is not simulated for this reference: no scaled curve on this figure.")
@@ -523,6 +567,10 @@ def create_app(cfg) -> Dash:
                       + ([{"label": "mean of the models", "value": "mean"}] if len(ds.simulation_models()) > 1 else [])
                       + ([{"label": "model of each subject's sex", "value": "same_sex"}]
                          if len(ds.simulation_models()) > 1 else []))),
+                  lab("Estimate of α", dcc.RadioItems(
+                      id="scale_method", value="geometric",
+                      options=[{"label": " geometric mean (sessions without a threshold left out)", "value": "geometric"},
+                               {"label": " censored (Tobit: uses them)", "value": "censored"}])),
                   lab("Measured data used for α", dcc.RadioItems(
                       id="scale_source", value="ours",
                       options=[{"label": " ours", "value": "ours"},

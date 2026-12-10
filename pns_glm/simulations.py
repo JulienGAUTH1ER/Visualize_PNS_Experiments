@@ -59,7 +59,8 @@ def simulation_options(raw: dict | None, project_dir: Path | None = None) -> dic
         src = [p if p.is_absolute() else Path(project_dir) / p for p in src]
     ssm = {str(k).upper(): str(v) for k, v in (s.get("same_sex_models") or {"M": "MZygote", "F": "FZygote"}).items()}
     return dict(file=f, sources=src, tau_unit=unit, amplitude=amp, same_sex_models=ssm,
-                scale_n_boot=int(s.get("scale_n_boot", 2000)), scale_seed=int(s.get("scale_seed", 0)))
+                scale_n_boot=int(s.get("scale_n_boot", 2000)), scale_seed=int(s.get("scale_seed", 0)),
+                scale_n_boot_censored=int(s.get("scale_n_boot_censored", 500)))
 
 
 def norm_factor(axis: str, amplitude: str = "per_channel") -> float:

@@ -72,6 +72,7 @@ simulations:                     # simulated thresholds (body models), compared 
   same_sex_models: {M: MZygote, F: FZygote}   # scale factor, reference "same sex": model each subject is compared with
   scale_n_boot: 2000             # scale factor: bootstrap replicates over the subjects (95 % intervals, ours vs Berkeley)
   scale_seed: 0
+  scale_n_boot_censored: 500     # same, for the censored (Tobit) estimate of alpha (refitted on each replicate: slower)
 
 berkeley:                        # thresholds measured at Berkeley (same methods as ours), X / Y / Z axes only
   dir: 'external/berkeley'       # relative to this project folder (not versioned: participant data)

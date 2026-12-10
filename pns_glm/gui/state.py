@@ -136,6 +136,15 @@ class Dataset:
                                                          opt["compare_n_boot"], opt["compare_seed"])
             return self._lines[key]
 
+    def variant_comparison(self, base: str, variant: str, subjects) -> dict:
+        """Variant axis vs its base axis (`axis_variants.compare_variant`) for `subjects`, cached."""
+        from ..axis_variants import compare_variant
+        with self._lock:
+            key = ("variant", base, variant, tuple(subjects))
+            if key not in self._lines:
+                self._lines[key] = compare_variant(self.pulses, self.sessions_all(), base, variant, list(subjects))
+            return self._lines[key]
+
     def berkeley_axes(self) -> list:
         return sorted(self.berk["axis"].unique(), key=axis_sort_key) if len(self.berk) else []
 
@@ -176,11 +185,13 @@ class Dataset:
         return simulation_options(self.cfg.raw if self.cfg is not None else {})
 
     def scale_factor(self, reference: str, axes, subjects, pool: str = "subjects", source: str = "ours",
-                     berk_subjects=None, n_boot: int | None = None) -> dict:
+                     berk_subjects=None, n_boot: int | None = None, method: str = "geometric") -> dict:
         """Single factor alpha = measured / simulated (`scale_factor.scale_factor`) on `axes`. Measured thresholds
         (ok -> G50, separated -> bracket midpoint; Berkeley: its values) of `subjects` (ours) and / or `berk_subjects`
         (Berkeley; None = all) according to `source` (ours | Berkeley | both); errors on every simulated axis.
-        no_stimulation / No_PNS are left out and counted. Bootstrap (pool subjects): simulations.scale_n_boot."""
+        no_stimulation / No_PNS (and our all_stimulation) are counted (method geometric) or used as censored values
+        (method censored). Bootstrap (pool subjects): simulations.scale_n_boot (scale_n_boot_censored for the censored
+        method, slower). Cached."""
         from ..scale_factor import scale_factor
         from ..thresholds import session_thresholds
         if source not in self.SCALE_SOURCES:
@@ -193,7 +204,7 @@ class Dataset:
             sa = self.sessions_all()
             sex = self.pulses.drop_duplicates("subject").set_index("subject")["sex"] if not self.empty else {}
             t = session_thresholds(sa, ("ok", "separated"), "midpoint").copy()
-            c = sa[sa["status"] == "no_stimulation"].copy()
+            c = sa[sa["status"].isin(["no_stimulation", "all_stimulation"])].copy()
             for d in (t, c):
                 d["site"] = "ours"
                 d["sex"] = d["subject"].map(sex)
@@ -202,22 +213,31 @@ class Dataset:
             b = self.berk
             bs = list(b["subject"].unique()) if berk_subjects is None else list(berk_subjects)
             thr.append(b[(b["status"] == "ok") & b["G50"].notna()])
-            cen.append(b[b["status"] == "no_stimulation"])
+            cen.append(b[b["status"] == "no_stimulation"].assign(g_min=np.nan))
             subs += bs
         cols = ["subject", "axis", "tau_us", "G50", "site", "sex"]
         thr = pd.concat([d[cols] for d in thr], ignore_index=True) if thr else pd.DataFrame(columns=cols)
-        cen = pd.concat([d[cols] for d in cen], ignore_index=True) if cen else pd.DataFrame(columns=cols)
+        ccols = cols + ["status", "g_max", "g_min"]
+        cen = pd.concat([d[ccols] for d in cen], ignore_index=True) if cen else pd.DataFrame(columns=ccols)
         thr = thr[thr["axis"].map(lambda a: not axis_variant(a))]
         cen = cen[cen["axis"].map(lambda a: not axis_variant(a))]
         eval_axes = sorted(set(self.simulation_axes()) | (set(self.berk["axis"]) & set(self.sim["axis"])
                                                           if len(self.berk) and len(self.sim) else set()),
                            key=axis_sort_key)
+        if n_boot is None:
+            n_boot = opt["scale_n_boot_censored"] if method == "censored" else opt["scale_n_boot"]
+        key = ("scale", reference, tuple(axes), tuple(subs), pool, source, n_boot, method)
+        with self._lock:
+            if key in self._lines:
+                return self._lines[key]
         res = scale_factor(thr, self.sim, reference, list(axes), subjects=subs, pool=pool, eval_axes=eval_axes,
-                           n_boot=opt["scale_n_boot"] if n_boot is None else n_boot, seed=opt["scale_seed"],
-                           same_sex_models=opt["same_sex_models"], censored=cen)
+                           n_boot=n_boot, seed=opt["scale_seed"], same_sex_models=opt["same_sex_models"],
+                           censored=cen, method=method)
         t = thr[thr["subject"].isin(subs)].drop_duplicates("subject")
         res["no_model"] = sorted(t.loc[~t["sex"].astype(str).str.upper().isin(list(opt["same_sex_models"])),
                                        "subject"]) if reference == "same_sex" else []
+        with self._lock:
+            self._lines[key] = res
         return res
 
     def simulation_mean(self, axis: str):

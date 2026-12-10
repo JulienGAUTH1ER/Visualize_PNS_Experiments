@@ -70,6 +70,20 @@ data_root\
 New axes and rise times are detected from the files; no code change is needed. Read `outputs\quality_report.md` after each parse: it
 lists missing demographics, `n/a` values, duplicate sessions, sessions without stimulation and axes with too few subjects.
 
+## 3b. Variant axes (e.g. a 20 mm shift)
+
+With `parsing.axis_variants: [shift_20mm]`, the sessions whose file name contains `_shift_20mm_` form the axis
+`X shift_20mm` (section 2). On the Threshold line tab of X or of `X shift_20mm`, and with
+`python -m pns_glm.cli compare-variants` (CSV + figure in `outputs/variants/`), the two axes are compared:
+
+* session thresholds side by side (ok -> G50, separated -> bracket midpoint, no stimulation shown as such) and the
+  ratio variant / base;
+* one logistic model on the pulses of both axes of the subjects measured on both (Firth):
+  `logit P = a_subject + bG G + bT tau + s (c0 + c1 tau)`, `s = 1` on the variant. Effect of the variant on the
+  threshold `G50_variant - G50_base = -(c0 + c1 tau) / bG` with 95 % delta-method intervals, Wald test of no effect
+  (2 df; 1 df and `c1` left out if the variant has a single rise time). Assumption: same steepness of the 0/1 curves
+  on both axes. A variant axis never enters the scale factor α.
+
 ## 4. Commands
 ```
 python -m pns_glm.cli run-all [--covariates age sex bmi] [--mixed] [--bootstrap 500]   # everything below in one go
@@ -83,6 +97,7 @@ python -m pns_glm.cli mean-lines       # threshold line per subject x axis + mea
 python -m pns_glm.cli import-simulations  # simulated thresholds (.fig) -> simulations/simulation_lines.csv (section 12)
 python -m pns_glm.cli berkeley         # Berkeley thresholds: checks, lines, mean lines (section 12b)
 python -m pns_glm.cli compare-berkeley # our thresholds and mean lines against Berkeley's (section 12b)
+python -m pns_glm.cli compare-variants # variant axes (e.g. X shift_20mm) against their base axis (section 3b)
 python -m pns_glm.cli bundle <folder>  # self-contained folder to run the GUI elsewhere (section 13)
 python -m pns_glm.cli gui              # interactive explorer
 python -m pns_glm.cli validate --reps 150   # Monte-Carlo check on synthetic data with known parameters
@@ -174,6 +189,7 @@ pns_glm/  parsing.py demographics.py axes.py quality.py       data -> tidy table
           matlab_fig.py simulations.py                         read MATLAB .fig (R2014b+), simulated thresholds
           scale_factor.py                                      single factor simulation -> measurement
           berkeley.py berkeley_compare.py                      Berkeley thresholds, comparison with ours
+          axis_variants.py                                     variant axis (e.g. X shift_20mm) vs its base axis
           bundle.py                                            self-contained GUI folder
           gui/ state.py figures.py app.py                      interactive explorer
           cli.py                                               commands
@@ -262,6 +278,12 @@ Options of the same box:
 * **Measured data used for α**: ours, Berkeley (X, Y, Z; sex / age filters) or both. Combined axes always come from our
   data only. Berkeley `No_PNS` and our `no_stimulation` are left out and counted per source (inside the simulated rise
   times of the axes used): leaving them out biases α low.
+* **Estimate of α**: geometric mean (sessions without a threshold left out, which biases α low) or **censored**
+  (Tobit, every subject's thresholds only): `log(G_meas / G_sim) = log(alpha) + e`, `e ~ N(0, sigma^2)`, maximum
+  likelihood with the thresholds (density) and the censored sessions (no stimulation up to `g_max` ->
+  `P(G > g_max)`; our `all_stimulation` -> `P(G < g_min)`). Without censored sessions both give the same α. The
+  bootstrap refits it on each replicate (`simulations.scale_n_boot_censored`, default 500); subjects with only
+  censored sessions are resampled too. Per-axis ratio intervals are not computed with this method.
 * **Uncertainty** (every subject's thresholds): bootstrap over the subjects, resampled within each source
   (`simulations.scale_n_boot`, `simulations.scale_seed`): 95 % intervals of α per source and of the per-axis ratios;
   with both sources, α_ours / α_Berkeley on the axes both have, per axis and together, with
