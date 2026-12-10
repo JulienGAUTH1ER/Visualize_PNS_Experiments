@@ -1,8 +1,7 @@
 """Interactive PNS explorer (Dash). Start with:  python -m pns_glm.cli gui
 
-Layout: left column = controls, right = views (threshold line / subjects / axis scaling / model & data).
-The left column shows the common filters plus ONLY the controls of the open tab (the others are hidden, not destroyed,
-so they keep their values). The right-hand view is rebuilt by ONE callback (`render`).
+Layout: left column = controls, right = views (threshold line / subjects / model & data).
+The right-hand view is rebuilt by ONE callback (`render`).
 Heavy work (fits, bootstrap, individual G50) is cached in `state.Dataset`; the subject-level bootstrap
 only runs when the button is pressed.
 """
@@ -16,20 +15,16 @@ import numpy as np
 import pandas as pd
 from dash import Dash, Input, Output, State, dash_table, dcc, html, no_update
 
-from ..scaling import GLOSSARY, RULES, readable_tables, reference_pairs
-from .figures import (line_figure, message_figure, scaling_error_figure, scaling_factor_figure, scaling_pair_figure,
-                      subject_curves_figure, subject_lines_figure)
-from .state import Dataset, ScaleSel, make_selection
+from .figures import add_berkeley, add_mean_threshold_lines, add_scaled_simulation, add_simulation_mean, add_simulations, line_figure, subject_curves_figure, subject_lines_figure
+from .state import Dataset, make_selection
 
 SEL = [("axis", "value"), ("subjects", "value"), ("sexes", "value"), ("age_range", "value"),
        ("covariates", "value"), ("interactions", "value"), ("model", "value"), ("penalty", "value"),
        ("age", "value"), ("sex", "value"), ("bmi", "value")]
 SEL_NAMES = [n for n, _ in SEL]
-VIEW = [("show", "value"), ("methods", "value"), ("subj_view", "value"), ("tab", "value"),
-        ("scale_ref", "value"), ("scale_pair", "value"), ("scale_targets", "value"), ("scale_rules", "value"),
-        ("scale_opts", "value")]
-LINE_TABS = ("line", "subjects", "model")
-HIDE = {"display": "none"}
+VIEW = [("show", "value"), ("methods", "value"), ("subj_view", "value"), ("tab", "value"), ("sim_models", "value"), ("sim_mean", "value"),
+        ("scale_ref", "value"), ("scale_axes", "value"), ("scale_pool", "value"), ("scale_source", "value"),
+        ("berk_show", "value")]
 VIEW_NAMES = [n for n, _ in VIEW]
 
 BOX = {"border": "1px solid #e5e7eb", "borderRadius": "8px", "padding": "8px 10px", "marginBottom": "10px"}
@@ -72,7 +67,70 @@ def _line_view(ds: Dataset, sel, v):
     ses = ses[ses["subject"].isin(sel.subjects)]
     fig = line_figure(r["df"], r["curve"], r["params"], ses, ds.hw, sel.axis, show=v.get("show") or (),
                       status=r["fit"].status)
+    if "mean" in (v.get("show") or ()):
+        r["mean"] = ds.mean_threshold(sel)
+        add_mean_threshold_lines(fig, r["mean"], fig.layout.xaxis.range[1])
+    if v.get("sim_models") or v.get("sim_mean"):
+        r["sim"] = ds.simulation_min(sel.axis, v.get("sim_models") or [])
+        add_simulations(fig, r["sim"], ds.simulation_models())
+        tops = [d["G_min_mTm"].max() for d in r["sim"].values() if len(d)]
+        if v.get("sim_mean"):
+            r["sim_mean"] = ds.simulation_mean(sel.axis)
+            add_simulation_mean(fig, r["sim_mean"])
+            tops += [r["sim_mean"]["G_mean_mTm"].max()] if len(r["sim_mean"]) else []
+        top = max(tops or [0.0])
+        if top * 1.05 > fig.layout.yaxis.range[1]:                  # simulated thresholds above the figure: show them
+            fig.update_yaxes(range=[0, top * 1.05])
+    if v.get("berk_show"):
+        r["berk"] = ds.berkeley_analysis(sel.axis, v.get("sexes"), v.get("age_range"))
+        if r["berk"] is not None:
+            add_berkeley(fig, r["berk"], v["berk_show"], fig.layout.xaxis.range[1],
+                         jitter="jitter" in (v.get("show") or ()))
+    sc = _scale(ds, sel, v)
+    if sc is not None:
+        r["scale"] = sc
+        for i, (d, lab) in enumerate(sc["curves"]):
+            add_scaled_simulation(fig, d, lab, ("dot", "dashdot")[i % 2])
+            top = float(d["G_pred_mTm"].max())
+            if top * 1.05 > fig.layout.yaxis.range[1]:
+                fig.update_yaxes(range=[0, top * 1.05])
     return fig, r
+
+
+def _scale(ds: Dataset, sel, v):
+    """Single scale factor of the Display options (None when off): dict(result, curve on this axis, label, subjects)."""
+    from ..berkeley import select_berkeley_subjects
+    from ..scale_factor import SAME_SEX, scaled_curve
+    ref = v.get("scale_ref")
+    if not ref or not len(ds.sim):
+        return None
+    source = v.get("scale_source") or "ours"
+    pool = v.get("scale_pool") or "subjects"
+    forced = ref == SAME_SEX and pool != "subjects"
+    if forced:
+        pool = "subjects"
+    subs = ds.select_subjects_any(v.get("subjects"), v.get("sexes"), v.get("age_range"))
+    bsubs = ()
+    if source != "ours" and len(ds.berk):
+        full = ds.ranges()["age"]
+        ar = v.get("age_range")
+        ar = ar if ar and (ar[0] > full[0] or ar[1] < full[1]) else None
+        bsubs = select_berkeley_subjects(ds.berk, v.get("sexes"), ar)
+    res = ds.scale_factor(ref, v.get("scale_axes") or [], subs, pool, source, bsubs)
+    ok = np.isfinite(res["alpha"])
+    if ref == SAME_SEX:
+        m = ds.scale_options()["same_sex_models"]
+        curves = [(scaled_curve(ds.sim, mod, sel.axis, res["alpha"]),
+                   f"α × simulation {mod} ({s} subjects; α = {res['alpha']:.2f})") for s, mod in sorted(m.items())
+                  if ok and mod in ds.simulation_models()]
+        name = "of each subject's sex (" + ", ".join(f"{s} -> {mod}" for s, mod in sorted(m.items())) + ")"
+    else:
+        name = "mean of the models" if ref == "mean" else ref
+        curves = [(scaled_curve(ds.sim, ref, sel.axis, res["alpha"]),
+                   f"α × simulation {name} (α = {res['alpha']:.2f})")] if ok else []
+    curves = [(d, lab) for d, lab in curves if len(d)]
+    return dict(result=res, curves=curves, subjects=subs, berk_subjects=bsubs, reference=name, source=source,
+                forced_pool=forced)
 
 
 def _subjects_view(ds: Dataset, sel, v):
@@ -81,6 +139,11 @@ def _subjects_view(ds: Dataset, sel, v):
     hi = v.get("subj_view") if v.get("subj_view") in sel.subjects else None
     fig = subject_lines_figure(d, sc, ds.hw, sel.axis, methods=v.get("methods") or (), highlight=hi,
                                show=v.get("show") or ())
+    if v.get("berk_show"):                       # Berkeley overlay (points / subject lines / mean), same as Threshold line
+        an = ds.berkeley_analysis(sel.axis, v.get("sexes"), v.get("age_range"))
+        if an is not None:
+            add_berkeley(fig, an, v["berk_show"], fig.layout.xaxis.range[1],
+                         jitter="jitter" in (v.get("show") or ()))
     fig2 = None
     if hi:
         ses = ds.sessions(sel.axis)
@@ -121,10 +184,196 @@ def _line_children(ds, sel, v):
     if p.get("sigma_u") is not None and np.isfinite(p["sigma_u"]):
         rows.append(dict(parameter="random-intercept SD", unit="logit", estimate=_fmt(p["sigma_u"], 3), SE_delta="",
                          bootstrap_95CI=""))
-    return [html.Div(head, style={"fontWeight": 600, "margin": "4px 0"}),
-            html.Div(binfo, style={"fontSize": "13px", "color": "#374151"}),
-            _notes(str(p["flags"]).split(" | ") if p["flags"] else []),
-            _graph(fig), html.H4("Threshold line parameters", style=H), _table(pd.DataFrame(rows))]
+    out = [html.Div(head, style={"fontWeight": 600, "margin": "4px 0"}),
+           html.Div(binfo, style={"fontSize": "13px", "color": "#374151"}),
+           _notes(str(p["flags"]).split(" | ") if p["flags"] else []),
+           _graph(fig), html.H4("Threshold line parameters", style=H), _table(pd.DataFrame(rows))]
+    if "mean" in r:
+        out += _mean_children(r["mean"])
+    if "sim" in r:
+        out += _sim_children(r["sim"], sel.axis, r.get("sim_mean"), "sim_mean" in r)
+    if "berk" in r:
+        out += _berk_children(r["berk"], sel.axis, ds.berkeley_axes())
+        if "compare" in (v.get("berk_show") or ()) and r["berk"] is not None:
+            out += _berk_compare_children(ds.berkeley_comparison(sel.axis, sel.subjects, v.get("sexes"),
+                                                                 v.get("age_range")))
+    if "scale" in r:
+        out += _scale_children(r["scale"], sel.axis)
+    return out
+
+
+def _berk_compare_children(c) -> list:
+    """Our thresholds and mean line against Berkeley (berkeley_compare)."""
+    from ..berkeley_compare import EQUATIONS
+    eq = html.Ul([html.Li([html.B(n + ": "), html.Code(e)]) for n, e in EQUATIONS],
+                 style={"fontSize": "13px", "margin": "4px 0"})
+    notes = ["Our thresholds: status ok (G50) and separated (middle of [highest No, lowest Yes]). Berkeley lines are only "
+             "evaluated at rise times they were measured at (no extrapolation); a percentile needs at least 5 lines.",
+             "Binomial test: points treated as independent, although several come from the same subject (optimistic).",
+             "Our side has too few subjects for a bootstrap: point values only."]
+    s = c["summary"]
+    head = ""
+    if len(s):
+        r = s.iloc[-1]
+        head = (f"{int(r['n_points'])} of our thresholds: {int(r['n_inside_25_75'])} inside the Berkeley 25-75 % "
+                f"interval, {int(r['n_below_25'])} below, {int(r['n_above_75'])} above (expected outside: "
+                f"{r['expected_outside']:.1f}; binomial p = {r['p_binomial_outside']:.2f}); median percentile "
+                f"{r['median_percentile']:.0f}")
+    return [html.H4("Our data compared with Berkeley", style=H), html.Div(head, style={"fontWeight": 600}),
+            html.Div("Equations used", style={"fontWeight": 600}), eq, _notes(notes, "#374151"),
+            html.Div("Mean lines (Berkeley: 95 % bootstrap interval)", style={"fontWeight": 600, "marginTop": "6px"}),
+            _table(c["lines"].round(3)),
+            html.Div("Mean lines at our rise times", style={"fontWeight": 600, "marginTop": "6px"}),
+            _table(c["values"].round(3)),
+            html.Div("Each of our thresholds", style={"fontWeight": 600, "marginTop": "6px"}),
+            _table(c["points"].round(2), 10, True)]
+
+
+def _berk_children(an, axis: str, berk_axes) -> list:
+    """Berkeley lines under the figure: equations, mean line, each subject's line, No_PNS per rise time."""
+    from ..berkeley import BAND_EQUATION
+    from ..mean_lines import MEAN_EQUATIONS
+    if an is None:
+        return [html.H4("Berkeley data", style=H),
+                _notes([f"No Berkeley data on axis {axis} (Berkeley axes: {', '.join(berk_axes) or 'none'})."], "#374151")]
+    mean, lines = an["mean"], an["lines"]
+    notes = [f"Berkeley subjects after the sex / age filters: {len(an['subjects'])} (the subject filter applies to our "
+             "subjects only). Same method as our threshold lines: thresholds = Berkeley values; No_PNS = censored "
+             "(drawn at the highest gradient reachable, min(slew × τ, G_max), never fitted).",
+             "Subject lines are drawn over their measured rise times only.",
+             BAND_EQUATION.format(n=3) + "."]
+    if len(mean):
+        r = mean.iloc[0]
+        if r["status"] == "too_few_lines":
+            notes.append("No mean line: fewer than 2 Berkeley subjects have a line on this axis.")
+        if r["subjects_without_line"]:
+            notes.append(f"Without a line (one rise time with a threshold), not in the mean: {r['subjects_without_line']}.")
+        bad = lines[lines["status"] == "not_physiological"]["subject"].tolist()
+        if bad:
+            notes.append(f"Lines with intercept or slope ≤ 0 (no chronaxie) are still in the mean, as for our data: "
+                         f"{', '.join(bad)}.")
+    eq = html.Ul([html.Li([html.B(n + ": "), html.Code(e)]) for n, e in MEAN_EQUATIONS],
+                 style={"fontSize": "13px", "margin": "4px 0"})
+    mt = mean.assign(subject="Berkeley mean")[["subject", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us",
+                                               "n_subjects", "tau_min_us", "tau_max_us", "status"]]
+    lt = lines[["subject", "rise_times_us", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us", "status"]]
+    s = an["thresholds"].groupby("tau_us").size().rename("thresholds").to_frame().join(
+        an["censored"].groupby("tau_us").size().rename("No_PNS"), how="outer").fillna(0).astype(int).reset_index()
+    return [html.H4("Berkeley data", style=H), html.Div("Equations used", style={"fontWeight": 600}), eq,
+            _notes(notes, "#374151"), _table(pd.concat([mt, lt], ignore_index=True).round(3), 10, True),
+            html.Div("Values per rise time", style={"fontWeight": 600, "marginTop": "6px"}), _table(s)]
+
+
+def _scale_children(sc: dict, axis: str) -> list:
+    """Single scale factor: value, equations, per-axis errors (option “Scale factor” of the Display box)."""
+    from ..scale_factor import EQUATIONS
+    res = sc["result"]
+    pool = ("every threshold of every subject is one point" if res["pool"] == "subjects" else
+            "mean of the subjects' thresholds at each (axis, rise time), only where every subject has one")
+    eq = html.Ul([html.Li([html.B(n + ": "), html.Code(e)]) for n, e in EQUATIONS],
+                 style={"fontSize": "13px", "margin": "4px 0"})
+    who = []
+    if sc["source"] in ("ours", "both"):
+        who.append(f"ours: {', '.join(sc['subjects']) or 'none'}")
+    if sc["source"] in ("Berkeley", "both"):
+        who.append(f"Berkeley: {len(sc['berk_subjects'])} subjects (sex / age filters)")
+    notes = [f"Reference: simulation {sc['reference']} (lowest simulated threshold, gradient norm). "
+             f"Axes used for α: {', '.join(res['axes']) or 'none'}. Measured data: {'; '.join(who)} ({pool}).",
+             "Measured thresholds: status ok (G50) and separated (middle of [highest No, lowest Yes]); Berkeley: its "
+             "values. no_stimulation / No_PNS are left out (counted below): α is biased low by leaving out the least "
+             "sensitive. Only rise times inside the simulated range are used (no extrapolation).",
+             "Berkeley has only X, Y, Z: combined axes come from our data only."]
+    if res.get("no_model"):
+        notes.append(f"Left out (sex unknown, no model to compare with): {', '.join(res['no_model'])}.")
+    if res.get("n_boot") and sc["source"] in ("ours", "both"):
+        notes.append("Bootstrap over our subjects: with this few subjects the interval of our α is too narrow "
+                     "(it cannot show the spread between people).")
+    if sc["forced_pool"]:
+        notes.append("Same-sex reference: every subject's thresholds are used (the mean of the subjects is not "
+                     "possible when subjects are compared with different models).")
+    if res["pool"] == "mean" and sc["source"] != "ours":
+        notes.append("Mean of the subjects: per source, kept only where EVERY selected subject has a threshold "
+                     "(few Berkeley points).")
+    if res["status"] != "ok":
+        notes.append("No measured threshold on the chosen axes inside the simulated rise times: no factor.")
+        return [html.H4("Scale factor simulation → measurement", style=H), _notes(notes, "#92400e")]
+    head = (f"α = {res['alpha']:.3f}  ·  {res['n_points']} points on {res['n_axes']} axis/axes  ·  "
+            f"SD of log ratios = {res['sd_log']:.3f}  ·  change of the ratio with rise time: "
+            f"{_fmt(res['tau_trend_pct_per_100us'], 1)} % per 100 µs")
+    if not sc["curves"]:
+        notes.append(f"Axis {axis} is not simulated for this reference: no scaled curve on this figure.")
+    pa = res["per_axis"].copy()
+    pa["used_for_alpha"] = pa["used_for_alpha"].map({True: "yes", False: "no (prediction)"})
+    pa = pa.rename(columns={"alpha_axis": "ratio_on_axis", "error_pct": "error_with_alpha_pct",
+                            "alpha_without_axis": "alpha_without_this_axis",
+                            "error_without_axis_pct": "error_leave_axis_out_pct"})
+    extra = []
+    bs = res.get("by_source")
+    if bs is not None and len(bs):
+        extra += [html.Div("α per source (95 % bootstrap interval over the subjects)" if res.get("n_boot") else
+                           "α per source", style={"fontWeight": 600, "marginTop": "6px"}), _table(bs.round(3))]
+    df = res.get("difference")
+    if df is not None and len(df):
+        extra += [html.Div("Ours vs Berkeley (same axes; bootstrap)", style={"fontWeight": 600, "marginTop": "6px"}),
+                  _table(df.round(3))]
+    return [html.H4("Scale factor simulation → measurement", style=H),
+            html.Div(head, style={"fontWeight": 600, "margin": "4px 0"}),
+            html.Div("Equations used", style={"fontWeight": 600}), eq, _notes(notes, "#374151"), *extra,
+            html.Div("Per axis", style={"fontWeight": 600, "marginTop": "6px"}),
+            _table(pa.round(3)),
+            html.Details([html.Summary("Points used (measured / simulated)", style={"fontSize": "13px"}),
+                          _table(res["points"].round(3), 10, True)])]
+
+
+def _sim_children(sim_min: dict, axis: str, sim_mean=None, mean_asked=False) -> list:
+    """Table of the lowest simulated threshold (both ends of the simulated rise times) under the figure."""
+    rows, missing = [], []
+    for m, d in sim_min.items():
+        if d.empty:
+            missing.append(m)
+            continue
+        for _, r in d.iloc[[0, -1]].iterrows():
+            rows.append(dict(model=m, tau_us=round(r["tau_us"], 1), lowest_simulated_threshold_mTm=round(r["G_min_mTm"], 2),
+                             nerve_segment=r["lowest_name"]))
+    if sim_mean is not None and len(sim_mean):
+        for _, r in sim_mean.iloc[[0, -1]].iterrows():
+            rows.append(dict(model=f"mean ({r['models']})", tau_us=round(r["tau_us"], 1),
+                             lowest_simulated_threshold_mTm=round(r["G_mean_mTm"], 2), nerve_segment=""))
+    notes = ["Simulation: lowest threshold over all the simulated nerve segments at each rise time "
+             "(G_sim(τ) = min over segments k of G_k(τ)), drawn over the simulated rise times only.",
+             "Simulated thresholds are given as the norm of the gradient vector, like the measurements "
+             "(set by simulations.amplitude in config.yaml at import; per_channel: value of the figure × √(number of "
+             "axes), e.g. × √2 on X+Y)."]
+    if mean_asked:
+        notes.append("Mean of the models: arithmetic mean of their lowest thresholds at each rise time, "
+                     "G_mean(τ) = mean over models m of G_sim,m(τ), over the rise times simulated by every model."
+                     if sim_mean is not None and len(sim_mean) else
+                     f"No mean of the models on axis {axis}: every model needs a simulation of this axis.")
+    if missing:
+        notes.append(f"No simulation of axis {axis} for: {', '.join(missing)}.")
+    return [html.H4("Simulated thresholds", style=H), _notes(notes, "#374151"),
+            _table(pd.DataFrame(rows)) if rows else None]
+
+
+def _mean_children(m: dict) -> list:
+    """Equations, mean line and subjects' lines under the threshold-line figure (option “mean threshold line”)."""
+    from ..mean_lines import MEAN_EQUATIONS
+    mean, lines = m["mean"], m["lines"]
+    notes = ["Thresholds used: status ok (G50) and separated (middle of [highest No, lowest Yes]); no_stimulation is "
+             "censored (not fitted). Mean line solid where every subject's line was measured, dashed elsewhere."]
+    if len(mean):
+        r = mean.iloc[0]
+        if r["status"] == "too_few_lines":
+            notes.append("No mean line: fewer than 2 subjects have a line (≥ 2 rise times with a threshold) on this axis.")
+        if r["subjects_without_line"]:
+            notes.append(f"Without a line (fewer than 2 rise times with a threshold), not in the mean: {r['subjects_without_line']}.")
+    eq = html.Ul([html.Li([html.B(n + ": "), html.Code(e)]) for n, e in MEAN_EQUATIONS],
+                 style={"fontSize": "13px", "margin": "4px 0"})
+    lt = lines[["subject", "rise_times_us", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us", "status"]].copy()
+    mt = mean.assign(subject="mean")[["subject", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us", "n_subjects",
+                                      "tau_min_us", "tau_max_us", "status"]]
+    return [html.H4("Mean threshold line of the subjects", style=H), html.Div("Equations used", style={"fontWeight": 600}),
+            eq, _notes(notes, "#374151"), _table(pd.concat([mt, lt], ignore_index=True).round(3))]
 
 
 def _subjects_children(ds, sel, v):
@@ -162,102 +411,24 @@ def _model_children(ds, sel, v):
             html.H4("Data-quality messages (this axis + global)", style=H), _table(iss, 8, True)]
 
 
-
-def sidebar_styles(tab) -> tuple:
-    """Styles of (line controls, scaling controls, line bootstrap row, scaling bootstrap row) for the open tab."""
-    line = tab in LINE_TABS
-    return ({} if line else HIDE), (HIDE if line else {}), ({} if line else HIDE), (HIDE if line else {})
-
-
-# ---------------------------------------------------------------------------------- axis scaling
-def _pair_value(ref, tgt) -> str:
-    return f"{ref}||{tgt}"
-
-
-def _scale_selection(ds: Dataset, v: dict):
-    """Widget values -> ScaleSel (None when the data have no combined axis)."""
-    if not ds.targets():
-        return None
-    picked = v.get("scale_targets")
-    picked = ds.scaling_targets() if picked is None else picked
-    targets = tuple(t for t in ds.targets() if t in picked)
-    subs = ds.select_subjects_any(v.get("subjects"), v.get("sexes"), v.get("age_range"))
-    opts = v.get("scale_opts") or []
-    ref = v.get("scale_ref") or "each"
-    pairs = reference_pairs(subs, ref)
-    pv = v.get("scale_pair")
-    pair = next((p for p in pairs if _pair_value(*p) == pv), pairs[0] if pairs else ())
-    rules = tuple(r for r in (v.get("scale_rules") or ()) if r in RULES)
-    return ScaleSel(subs, ref, targets, ("ok", "separated") if "separated" in opts else ("ok",),
-                    "g50" if "firth" in opts else "midpoint", "interpolate" in opts, tuple(pair), rules)
-
-
-def _glossary():
-    return html.Details([html.Summary("What the words mean", style={"cursor": "pointer", "fontWeight": 600}),
-                         html.Ul([html.Li([html.B(k + ": "), t]) for k, t in GLOSSARY],
-                                 style={"fontSize": "13px", "margin": "4px 0"})],
-                        open=True, style={"margin": "4px 0 8px 0", "color": "#374151"})
-
-
-def _scaling_children(ds: Dataset, v: dict):
-    ss = _scale_selection(ds, v)
-    if ss is None:
-        return [html.Div("No combined axis (X+Y, X+Z, ...) in the data.", style={"color": "#92400e"})]
-    if not ss.targets:
-        return [html.Div("Choose at least one combined axis in the left column.", style={"color": "#92400e"})]
-    if len(ss.subjects) < 2:
-        return [html.Div("At least two subjects are needed (one reference, one target): widen the subject filters.",
-                         style={"color": "#92400e"})]
-    r, boot = ds.scaling_result(ss)
-    if not r["pairs"]:
-        return [html.Div(f"The reference {ss.reference} is not among the selected subjects.", style={"color": "#92400e"})]
-    head = (f"Reference: {'each subject in turn' if ss.reference == 'each' else ss.reference} · "
-            f"{len(r['pairs'])} (reference, target) pair(s) · combined axes: {', '.join(ss.targets)} · sessions used: "
-            f"{', '.join(ss.statuses)}" + (f" (separated -> {'Firth G50' if ss.separated_value == 'g50' else 'bracket midpoint'})"
-                                           if "separated" in ss.statuses else "")
-            + (" · reference = its straight line through its points" if ss.interpolate else ""))
-    notes = []
-    if not boot:
-        notes.append("No interval yet: press “Compute uncertainty (bootstrap)” in the left column. It adds intervals "
-                     "and never changes the values.")
-    else:
-        notes.append(f"Intervals in brackets: {r['bootstrap']['n_boot']} measurement-bootstrap draws "
-                     f"({int(100 * r['bootstrap']['level'])}%).")
-    if len(r["unusable"]):
-        notes.append(f"{int(r['unusable']['n_sessions'].sum())} session(s) left out (no usable threshold, e.g. no "
-                     "stimulation at the highest reachable gradient). They are listed in the ZIP export.")
-    if not ss.rules:
-        notes.append("No rule selected for the figure: choose rules in the left column.")
-    tabs = readable_tables(r)
-    out = [html.Div(head, style={"fontWeight": 600, "margin": "4px 0"}), _glossary(), _notes(notes, "#374151"),
-           _graph(scaling_pair_figure(r, ss.pair, ss.rules, ds.hw)),
-           _graph(scaling_error_figure(r)),
-           html.H4("Prediction error (%) of each rule, per pair", style=H)]
-    for t, tab in tabs["errors"].items():
-        out += [html.Div(t, style={"fontWeight": 600, "marginTop": "6px"}), _table(tab, 12)]
-    out += [_graph(scaling_factor_figure(r)),
-            html.H4("Scale factor of each single axis (number of rise times in brackets)", style=H),
-            _table(tabs["factors"], 10)]
-    return [o for o in out if o is not None]
-
-
 # ---------------------------------------------------------------------------------- exports
 def _mpl_export(ds: Dataset, sel, v, ext):
     from .. import plots
     with ds._lock, tempfile.TemporaryDirectory() as td:
         out = Path(td) / f"figure.{ext}"
         tab, subj = v.get("tab"), v.get("subj_view")
-        if tab == "scaling":
-            ss = _scale_selection(ds, v)
-            if ss is None or not ss.pair or not ss.targets:
-                return None, None
-            r, _ = ds.scaling_result(ss)
-            plots.plot_scaling_pair(r, ss.pair, ss.rules, out, **ds.hw)
-            return out.read_bytes(), f"scaling_{_safe(ss.pair[0])}_to_{_safe(ss.pair[1])}.{ext}"
         if tab == "line":
             r = ds.line(sel)
             ses = ds.sessions(sel.axis)
-            plots.plot_axis_line(r["df"], r["curve"], r["params"], ses[ses["subject"].isin(sel.subjects)], out, **ds.hw)
+            mean = ds.mean_threshold(sel) if "mean" in (v.get("show") or ()) else None
+            sim = ds.simulation_min(sel.axis, v.get("sim_models")) if v.get("sim_models") else None
+            sim_mean = ds.simulation_mean(sel.axis) if v.get("sim_mean") else None
+            sc = _scale(ds, sel, v)
+            scaled = sc["curves"] if sc is not None and sc["curves"] else None
+            berk = ds.berkeley_analysis(sel.axis, v.get("sexes"), v.get("age_range")) if v.get("berk_show") else None
+            plots.plot_axis_line(r["df"], r["curve"], r["params"], ses[ses["subject"].isin(sel.subjects)], out,
+                                 mean=mean, sim=sim, sim_mean=sim_mean, sim_scaled=scaled,
+                                 berkeley=(berk, v["berk_show"]) if berk is not None else None, **ds.hw)
             name = f"axis_{_safe(sel.axis)}_line"
         elif tab == "subjects" and subj in sel.subjects:
             ses = ds.sessions(sel.axis)
@@ -267,7 +438,9 @@ def _mpl_export(ds: Dataset, sel, v, ext):
             name = f"curves_{_safe(subj)}_{_safe(sel.axis)}"
         elif tab == "subjects":
             sc, _ = ds.subject_lines(sel)
-            plots.plot_subject_lines(ds.df(sel), sc, out, sel.axis, **ds.hw)
+            berk = ds.berkeley_analysis(sel.axis, v.get("sexes"), v.get("age_range")) if v.get("berk_show") else None
+            plots.plot_subject_lines(ds.df(sel), sc, out, sel.axis,
+                                     berkeley=(berk, v["berk_show"]) if berk is not None else None, **ds.hw)
             name = f"axis_{_safe(sel.axis)}_subject_lines"
         else:
             return None, None
@@ -321,31 +494,47 @@ def create_app(cfg) -> Dash:
                   dcc.Checklist(id="show", options=[{"label": " pulses", "value": "pulses"},
                                                     {"label": " jitter", "value": "jitter"},
                                                     {"label": " individual G50", "value": "sessions"},
-                                                    {"label": " uncertainty band", "value": "band"}],
+                                                    {"label": " uncertainty band", "value": "band"},
+                                                    {"label": " mean threshold line of the subjects", "value": "mean"}],
                                 value=["pulses", "jitter", "sessions", "band"]),
                   lab("Subject lines shown", dcc.Checklist(id="methods", options=[{"label": " mixed", "value": "mixed"},
                                                                                   {"label": " separate", "value": "separate"}],
                                                            value=["mixed", "separate"], inline=True)),
-                  lab("Subject view (highlight + 0/1 curves)", dcc.Dropdown(id="subj_view", placeholder="none"))], style=BOX),
-        ]),
-        html.Div(id="grp_scale", style=HIDE, children=[
-        html.Div([html.H4("Axis scaling", style=H),
-                  lab("Reference subject", dcc.Dropdown(id="scale_ref", clearable=False,
-                                                        value=ds.scaling_opt["reference"],
-                                                        options=[{"label": "each subject in turn", "value": "each"}])),
-                  lab("Pair shown in the figure (reference -> target)", dcc.Dropdown(id="scale_pair", clearable=False)),
-                  lab("Combined axes to predict", dcc.Checklist(id="scale_targets", inline=True,
-                                                                value=list(ds.scaling_targets()))),
-                  lab("Rules drawn in the figure", dcc.Dropdown(
-                      id="scale_rules", multi=True, value=[r for r in ds.scaling_opt["rules_shown"]],
-                      options=[{"label": lbl, "value": k} for k, lbl in RULES.items()])),
-                  dcc.Checklist(id="scale_opts", options=[
-                      {"label": " use 'separated' sessions", "value": "separated"},
-                      {"label": " separated: Firth G50 instead of the bracket midpoint", "value": "firth"},
-                      {"label": " reference = straight line through its points (else: same rise times only)", "value": "interpolate"}],
-                      value=[o for o, on in (("separated", "separated" in ds.scaling_opt["statuses"]),
-                                             ("firth", ds.scaling_opt["separated_value"] == "g50"),
-                                             ("interpolate", ds.scaling_opt["interpolate"])) if on])], style=BOX),
+                  lab("Subject view (highlight + 0/1 curves)", dcc.Dropdown(id="subj_view", placeholder="none")),
+                  lab("Simulations (lowest threshold, Threshold line tab)",
+                      dcc.Checklist(id="sim_models", options=ds.simulation_models(), value=[], inline=True)),
+                  dcc.Checklist(id="sim_mean", value=[],
+                                options=[{"label": " mean of the models (" + " + ".join(ds.simulation_models()) + ")",
+                                          "value": "mean", "disabled": len(ds.simulation_models()) < 2}]),
+                  html.Div("" if ds.simulation_models() else "No simulation: run `python -m pns_glm.cli import-simulations`.",
+                           style={"fontSize": "12px", "color": "#6b7280"}),
+                  lab("Berkeley data (X, Y, Z; Threshold line and Subjects tabs)", dcc.Checklist(
+                      id="berk_show", value=[],
+                      options=[{"label": " thresholds and No_PNS", "value": "points", "disabled": not len(ds.berk)},
+                               {"label": " subject lines", "value": "lines", "disabled": not len(ds.berk)},
+                               {"label": " mean line + 25-75 % band", "value": "mean", "disabled": not len(ds.berk)},
+                               {"label": " compare with our data (tables)", "value": "compare",
+                                "disabled": not len(ds.berk)}])),
+                  html.Div("" if len(ds.berk) else "No Berkeley data: see berkeley.dir in config.yaml.",
+                           style={"fontSize": "12px", "color": "#6b7280"}),
+                  lab("Scale factor α = measured / simulated (Threshold line tab)", dcc.Dropdown(
+                      id="scale_ref", placeholder="off",
+                      options=[{"label": m, "value": m} for m in ds.simulation_models()]
+                      + ([{"label": "mean of the models", "value": "mean"}] if len(ds.simulation_models()) > 1 else [])
+                      + ([{"label": "model of each subject's sex", "value": "same_sex"}]
+                         if len(ds.simulation_models()) > 1 else []))),
+                  lab("Measured data used for α", dcc.RadioItems(
+                      id="scale_source", value="ours",
+                      options=[{"label": " ours", "value": "ours"},
+                               {"label": " Berkeley (X, Y, Z)", "value": "Berkeley", "disabled": not len(ds.berk)},
+                               {"label": " both", "value": "both", "disabled": not len(ds.berk)}])),
+                  lab("Axes used to estimate α", dcc.Checklist(
+                      id="scale_axes", options=ds.simulation_axes(), inline=True,
+                      value=ds.simulation_axes())),          # default: every axis both simulated and measured
+                  lab("Measured points", dcc.RadioItems(
+                      id="scale_pool", value="subjects",
+                      options=[{"label": " every subject's thresholds", "value": "subjects"},
+                               {"label": " mean of the subjects", "value": "mean"}]))], style=BOX),
         ]),
         html.Div([html.H4("Uncertainty (bootstrap on demand)", style=H),
                   lab("Replicates", dcc.Input(id="n_boot", type="number", min=20, step=10,
@@ -355,14 +544,7 @@ def create_app(cfg) -> Dash:
                                style={"fontSize": "12px", "color": "#6b7280", "marginBottom": "4px"}),
                       html.Button("Compute bootstrap", id="boot_btn", n_clicks=0),
                       dcc.Loading(html.Div(id="boot_status", style={"fontSize": "12px", "marginTop": "6px",
-                                                                    "minHeight": "18px"}), type="dot")]),
-                  html.Div(id="row_boot_scale", style=HIDE, children=[
-                      html.Div("Axis scaling: each threshold is redrawn within its own measurement uncertainty. "
-                               "The first run also computes the interval of every threshold (about 30 s).",
-                               style={"fontSize": "12px", "color": "#6b7280", "marginBottom": "4px"}),
-                      html.Button("Compute uncertainty (bootstrap)", id="scale_boot_btn", n_clicks=0),
-                      dcc.Loading(html.Div(id="scale_boot_status", style={"fontSize": "12px", "marginTop": "6px",
-                                                                          "minHeight": "18px"}), type="dot")])],
+                                                                    "minHeight": "18px"}), type="dot")])],
                  style=BOX),
         html.Div([html.H4("Export", style=H),
                   dcc.Dropdown(id="fmt", options=["png", "svg", "pdf"], value="png", clearable=False,
@@ -371,14 +553,13 @@ def create_app(cfg) -> Dash:
                   html.Div(html.Button("Parameters + curves (ZIP)", id="dl_zip"), style={"marginTop": "6px"}),
                   html.Div(id="export_msg", style={"fontSize": "12px", "color": "#92400e", "marginTop": "4px"}),
                   dcc.Download(id="dl_fig_data"), dcc.Download(id="dl_html_data"), dcc.Download(id="dl_zip_data")], style=BOX),
-        dcc.Store(id="version", data=0), dcc.Store(id="boot_tick", data=0), dcc.Store(id="scale_tick", data=0),
+        dcc.Store(id="version", data=0), dcc.Store(id="boot_tick", data=0),
     ], style={"width": "330px", "minWidth": "330px", "padding": "12px", "overflowY": "auto", "height": "100vh",
               "boxSizing": "border-box", "background": "#fafafa", "borderRight": "1px solid #e5e7eb"})
 
     main = html.Div([
         dcc.Tabs(id="tab", value="line", children=[dcc.Tab(label="Threshold line", value="line"),
                                                    dcc.Tab(label="Subjects", value="subjects"),
-                                                   dcc.Tab(label="Axis scaling", value="scaling"),
                                                    dcc.Tab(label="Model & data", value="model")]),
         dcc.Loading(html.Div(id="content", style={"paddingTop": "8px"}), type="circle"),
     ], style={"flex": 1, "padding": "12px 18px", "overflowY": "auto", "height": "100vh", "boxSizing": "border-box"})
@@ -404,32 +585,12 @@ def create_app(cfg) -> Dash:
                 a[0], a[1], round(a[2]), b[0], b[1], round(b[2], 1), info, (version or 0) + 1)
 
     @app.callback(Output("subjects", "options"), Output("subjects", "value"), Output("subj_view", "options"),
-                  Output("scale_ref", "options"), Output("scale_targets", "options"),
-                  Input("axis", "value"), Input("version", "data"), Input("tab", "value"), State("subjects", "value"))
-    def subject_options(axis, _v, tab, picked):
-        """Line tabs: subjects measured on the axis. Axis scaling: every subject. The current choice is kept."""
-        every = ds.subjects()
-        subs = every if tab == "scaling" else (ds.subjects(axis) if axis else [])
+                  Input("axis", "value"), Input("version", "data"), State("subjects", "value"))
+    def subject_options(axis, _v, picked):
+        """Subjects measured on the axis. The current choice is kept."""
+        subs = ds.subjects(axis) if axis else []
         keep = [s for s in (picked or []) if s in subs]
-        return (subs, keep, ds.subjects(axis) if axis else [],
-                [{"label": "each subject in turn", "value": "each"}] + every, ds.targets())
-
-    # ---- left column: only the controls of the open tab (hidden, not destroyed: they keep their values)
-    @app.callback(Output("grp_line", "style"), Output("grp_scale", "style"), Output("row_boot_line", "style"),
-                  Output("row_boot_scale", "style"), Input("tab", "value"))
-    def sidebar_for_tab(tab):
-        return sidebar_styles(tab)
-
-    @app.callback(Output("scale_pair", "options"), Output("scale_pair", "value"),
-                  Input("scale_ref", "value"), Input("subjects", "value"), Input("sexes", "value"),
-                  Input("age_range", "value"), Input("version", "data"), State("scale_pair", "value"))
-    def pair_options(ref, subjects, sexes, age_range, _v, current):
-        if ds.empty:
-            return [], None
-        pairs = reference_pairs(ds.select_subjects_any(subjects, sexes, age_range), ref or "each")
-        opts = [{"label": f"{a} -> {b}", "value": _pair_value(a, b)} for a, b in pairs]
-        vals = [o["value"] for o in opts]
-        return opts, (current if current in vals else (vals[0] if vals else None))
+        return subs, keep, subs
 
     @app.callback(Output("box_age", "style"), Output("box_bmi", "style"), Output("box_sex", "style"),
                   Output("cov_hint", "children"), Input("covariates", "value"))
@@ -441,16 +602,11 @@ def create_app(cfg) -> Dash:
     # ---- main view
     @app.callback(Output("content", "children"),
                   [Input(i, p) for i, p in SEL] + [Input(i, p) for i, p in VIEW] +
-                  [Input("version", "data"), Input("boot_tick", "data"), Input("scale_tick", "data")])
+                  [Input("version", "data"), Input("boot_tick", "data")])
     def render(*args):
         vals = _values(args, SEL_NAMES + VIEW_NAMES)
         if ds.empty:
             return html.Div("No data. Check `paths.data_root` in config.yaml, then press “Reload data from disk”.")
-        if vals["tab"] == "scaling":
-            try:
-                return _scaling_children(ds, vals)
-            except Exception as e:                          # a bad combination must not kill the app
-                return html.Div(f"Could not build this view: {type(e).__name__}: {e}", style={"color": "#b00020"})
         sel = make_selection(ds, vals)
         if sel is None:
             return html.Div("Choose an axis.")
@@ -480,24 +636,6 @@ def create_app(cfg) -> Dash:
         msg = f"{ok} usable replicates in {time.time() - t0:.0f} s" if ok else "bootstrap not available: " + str(r["params"]["flags"])
         return time.time(), msg
 
-    # ---- axis scaling: uncertainty on demand (intervals only)
-    @app.callback(Output("scale_tick", "data"), Output("scale_boot_status", "children"),
-                  Input("scale_boot_btn", "n_clicks"),
-                  [State(i, p) for i, p in SEL] + [State(i, p) for i, p in VIEW] + [State("n_boot", "value")],
-                  prevent_initial_call=True)
-    def scale_boot(n, *args):
-        vals = _values(args[:-1], SEL_NAMES + VIEW_NAMES)
-        ss = _scale_selection(ds, vals)
-        if ss is None or len(ss.subjects) < 2 or not ss.targets:
-            return no_update, "nothing to bootstrap"
-        t0 = time.time()
-        try:
-            u = ds.run_scaling_bootstrap(ss, int(args[-1] or ds.n_boot_default))
-        except Exception as e:
-            return no_update, f"bootstrap failed: {type(e).__name__}: {e}"
-        ok = int(u["factors"]["n_boot_ok"].max()) if len(u["factors"]) else 0
-        return time.time(), (f"{ok} draws in {time.time() - t0:.0f} s" if ok else "no value to bootstrap")
-
     # ---- exports
     @app.callback(Output("dl_fig_data", "data"), Output("export_msg", "children"), Input("dl_fig", "n_clicks"),
                   [State(i, p) for i, p in SEL] + [State(i, p) for i, p in VIEW] + [State("fmt", "value")],
@@ -505,7 +643,7 @@ def create_app(cfg) -> Dash:
     def export_fig(n, *args):
         vals = _values(args[:-1], SEL_NAMES + VIEW_NAMES)
         sel = make_selection(ds, vals)
-        if vals["tab"] != "scaling" and (sel is None or not sel.subjects):
+        if sel is None or not sel.subjects:
             return no_update, "nothing to export"
         data, name = _mpl_export(ds, sel, vals, args[-1])
         if data is None:
@@ -516,14 +654,6 @@ def create_app(cfg) -> Dash:
                   [State(i, p) for i, p in SEL] + [State(i, p) for i, p in VIEW], prevent_initial_call=True)
     def export_html(n, *args):
         vals = _values(args, SEL_NAMES + VIEW_NAMES)
-        if vals["tab"] == "scaling":
-            ss = _scale_selection(ds, vals)
-            if ss is None or not ss.pair or not ss.targets:
-                return no_update
-            r, _ = ds.scaling_result(ss)
-            figs = [scaling_pair_figure(r, ss.pair, ss.rules, ds.hw), scaling_error_figure(r), scaling_factor_figure(r)]
-            html_ = "".join(f.to_html(include_plotlyjs=(k == 0)) for k, f in enumerate(figs))
-            return dcc.send_string(html_, f"scaling_{_safe(ss.pair[0])}_to_{_safe(ss.pair[1])}.html")
         sel = make_selection(ds, vals)
         if sel is None or not sel.subjects or vals["tab"] == "model":
             return no_update
@@ -534,12 +664,6 @@ def create_app(cfg) -> Dash:
                   [State(i, p) for i, p in SEL] + [State(i, p) for i, p in VIEW], prevent_initial_call=True)
     def export_zip(n, *args):
         vals = _values(args, SEL_NAMES + VIEW_NAMES)
-        if vals["tab"] == "scaling":
-            ss = _scale_selection(ds, vals)
-            if ss is None or len(ss.subjects) < 2 or not ss.targets:
-                return no_update
-            blob = ds.export_bundle(None, ds.scaling_result(ss)[0])
-            return dcc.send_bytes(lambda b: b.write(blob), "pns_glm_axis_scaling.zip")
         sel = make_selection(ds, vals)
         if sel is None or not sel.subjects:
             return no_update

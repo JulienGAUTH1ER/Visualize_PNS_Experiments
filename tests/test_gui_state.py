@@ -56,112 +56,97 @@ class TestGuiState(unittest.TestCase):
         self.assertIn("model_parameters_betas.csv", z.namelist())
         self.assertEqual(json.loads(z.read("selection.json"))["mixed_model"], True)
 
+    def test_mean_threshold_line(self):
+        s = self.sel(subjects=["S000", "S001", "S002"])
+        m = self.ds.mean_threshold(s)
+        self.assertEqual(list(m["mean"]["axis"]), ["X"])
+        self.assertLessEqual(set(m["lines"]["subject"]), {"S000", "S001", "S002"})
+        ok = m["lines"][m["lines"]["status"] != "too_few_rise_times"]
+        if len(ok) >= 2:                                            # mean = mean of the intercepts of the lines used
+            self.assertAlmostEqual(m["mean"].iloc[0]["intercept_mTm"], ok["intercept_mTm"].mean())
+        try:
+            import plotly.graph_objects as go
+        except ImportError:
+            return
+        from pns_glm.gui.figures import add_mean_threshold_lines
+        fig = add_mean_threshold_lines(go.Figure(), m, 1000.0)
+        self.assertGreater(len(fig.data), 0)
+
+    def test_simulations(self):
+        from pns_glm.simulations import SIM_COLUMNS
+        import pandas as pd
+        rows = [dict(model="M1", axis="X", source_file="f", line=1, name="A (cluster 1)", nerve="A", cluster=1, point=j,
+                     tau_us=t, G_mTm=g) for j, (t, g) in enumerate([(50.0, 100.0), (400.0, 300.0)], start=1)]
+        d = Dataset(pulses=self.ds.pulses, simulations=pd.DataFrame(rows, columns=SIM_COLUMNS))
+        self.assertEqual(d.simulation_models(), ["M1"])
+        m = d.simulation_min("X", ["M1"])["M1"]
+        self.assertAlmostEqual(m["G_min_mTm"].iloc[-1], 300.0)
+        self.assertTrue(d.simulation_min("Y", ["M1"])["M1"].empty)
+        self.assertAlmostEqual(d.simulation_mean("X")["G_mean_mTm"].iloc[-1], 300.0)   # one model: mean = itself
+        self.assertEqual(self.ds.simulation_models(), [])            # no config, nothing injected: no simulation
+        self.assertEqual(d.simulation_axes(), ["X"])
+        r = d.scale_factor("M1", ["X"], d.select_subjects_any())
+        self.assertEqual(r["status"], "ok")
+        self.assertTrue(0 < r["alpha"] < 10)
+        self.assertEqual(r["n_points"], len(r["points"]))
+        self.assertEqual(d.scale_factor("M1", [], d.select_subjects_any())["status"], "no_points")
+        # a variant axis ("X shift_20mm") never enters alpha, even if asked for and simulated under that name
+        p = self.ds.pulses.copy()
+        sh = p[p["axis"] == "X"].copy()
+        sh["axis"] = "X shift_20mm"
+        sh["gradient_mTm"] *= 3
+        sim2 = pd.concat([pd.DataFrame(rows, columns=SIM_COLUMNS),
+                          pd.DataFrame(rows, columns=SIM_COLUMNS).assign(axis="X shift_20mm")], ignore_index=True)
+        d2 = Dataset(pulses=pd.concat([p, sh], ignore_index=True), simulations=sim2)
+        self.assertEqual(d2.simulation_axes(), ["X"])
+        r2 = d2.scale_factor("M1", ["X", "X shift_20mm"], d2.select_subjects_any(), n_boot=0)
+        self.assertNotIn("X shift_20mm", set(r2["points"]["axis"]))
+        self.assertAlmostEqual(r2["alpha"], r["alpha"])
+
+    def test_berkeley(self):
+        import pandas as pd
+        rows = []
+        for i, (sex, age, a, b) in enumerate([("F", 30, 50.0, 0.2), ("M", 70, 40.0, 0.25), ("M", 50, 60.0, 0.15),
+                                              ("F", 40, 55.0, 0.3)], start=1):
+            for t in (100.0, 220.0, 300.0):
+                rows.append(dict(subject=f"BK{i:02d}", axis="X", tau_us=t, tau_ms=t / 1000, status="ok", G50=a + b * t,
+                                 g_max=200.0, sex=sex, age_years=age, location="", site="Berkeley"))
+        rows.append(dict(subject="BK01", axis="X", tau_us=500.0, tau_ms=0.5, status="no_stimulation", G50=float("nan"),
+                         g_max=200.0, sex="F", age_years=30, location="", site="Berkeley"))
+        d = Dataset(pulses=self.ds.pulses, berkeley=pd.DataFrame(rows))
+        self.assertEqual(d.berkeley_axes(), ["X"])
+        self.assertIsNone(d.berkeley_analysis("Y"))
+        an = d.berkeley_analysis("X")
+        self.assertEqual(len(an["subjects"]), 4)
+        self.assertAlmostEqual(an["mean"].iloc[0]["intercept_mTm"], (50 + 40 + 60 + 55) / 4)
+        self.assertEqual(len(an["censored"]), 1)
+        band = an["band"]
+        self.assertTrue(band.loc[band["tau_us"] <= 300, "lo_mTm"].notna().all())    # lines measured 100-300 us
+        self.assertTrue(band.loc[band["tau_us"] > 300, "lo_mTm"].isna().all())      # 500 us: only a No_PNS
+        self.assertEqual(len(d.berkeley_analysis("X", sexes=["F"])["subjects"]), 2)
+        self.assertGreaterEqual(d.ranges()["age"][1], 70)                # age slider covers Berkeley ages
+        self.assertEqual(len(d.berkeley_analysis("X", age_range=(35, 75))["subjects"]), 3)
+        # scale factor from Berkeley / both sources
+        from pns_glm.simulations import SIM_COLUMNS
+        sim = pd.DataFrame([dict(model="M1", axis="X", source_file="f", line=1, name="A", nerve="A", cluster=1, point=j,
+                                 tau_us=t, G_mTm=g) for j, (t, g) in enumerate([(50.0, 100.0), (400.0, 300.0)], 1)],
+                           columns=SIM_COLUMNS)
+        d2 = Dataset(pulses=self.ds.pulses, simulations=sim, berkeley=pd.DataFrame(rows))
+        rb = d2.scale_factor("M1", ["X"], d2.select_subjects_any(), source="Berkeley", n_boot=50)
+        self.assertEqual(list(rb["by_source"]["site"]), ["Berkeley"])
+        self.assertEqual(rb["n_points"], 12)                           # 4 subjects x 3 rise times (500 us: No_PNS)
+        rboth = d2.scale_factor("M1", ["X"], d2.select_subjects_any(), source="both", n_boot=50)
+        self.assertEqual(set(rboth["by_source"]["site"]), {"ours", "Berkeley"})
+        self.assertEqual(len(rboth["difference"]), 1)                  # one common axis: one row
+        with self.assertRaises(ValueError):
+            d2.scale_factor("M1", ["X"], (), source="nowhere")
+
     def test_axis_without_stimulation_does_not_crash(self):
         p = self.ds.pulses.copy()
         p.loc[p["axis"] == "Y", "stimulated"] = 0
         d = Dataset(pulses=p)
         s = make_selection(d, dict(BASE, axis="Y"))
         self.assertEqual(d.line(s)["fit"].status, "no_stimulation")
-
-
-class TestGuiScaling(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        from pns_glm.synthetic import simulate_geometry
-        p = simulate_geometry(n_subjects=3, axes=("X", "Y", "Z", "X+Y", "Y+Z"), taus_us=(120, 250, 370), seed=3)
-        p["sex"], p["age_years"], p["bmi"] = "F", 30.0, 24.0
-        cls.ds = Dataset(pulses=p)
-        cls.view = dict(subjects=[], sexes=["F", "M"], age_range=None, tab="scaling", scale_ref="each", scale_pair=None,
-                        scale_targets=None, scale_rules=["no_scaling", "geometric_mean", "best_axis"],
-                        scale_opts=["separated", "interpolate"], subj_view=None)
-
-    def ss(self, **kw):
-        from pns_glm.gui.state import ScaleSel
-        base = dict(subjects=self.ds.select_subjects_any(), targets=self.ds.scaling_targets())
-        return ScaleSel(**{**base, **kw})
-
-    def test_result_and_cache_ignore_display_choices(self):
-        self.assertEqual(self.ds.scaling_targets(), ("X+Y", "Y+Z"))
-        a = self.ds.scaling(self.ss(rules=("no_scaling",), pair=("S000", "S001")))
-        b = self.ds.scaling(self.ss(rules=("factor_X",), pair=("S001", "S000")))
-        self.assertIs(a, b)                                            # changing what is drawn never recomputes
-        self.assertEqual(len(a["pairs"]), 6)                           # 3 subjects, each reference in turn
-        self.assertEqual(len(self.ds.scaling(self.ss(reference="S000"))["pairs"]), 2)
-
-    def test_bootstrap_adds_intervals_only(self):
-        s = self.ss(reference="S000")
-        before, boot = self.ds.scaling_result(s)
-        self.assertFalse(boot)
-        self.ds.run_scaling_bootstrap(s, 20)
-        after, boot = self.ds.scaling_result(s)
-        self.assertTrue(boot)
-        for k in ("factors", "errors", "summary"):
-            self.assertTrue(after[k][before[k].columns].equals(before[k].reset_index(drop=True)), k)
-        self.assertIn("factor_lo", after["factors"].columns)
-        z = zipfile.ZipFile(io.BytesIO(self.ds.export_bundle(None, after)))
-        for f in ("scaling_single_axis_factors.csv", "scaling_rule_errors.csv", "scaling_predictions.csv",
-                  "scaling_rule_summary.csv", "scaling_unusable_sessions.csv", "selection.json"):
-            self.assertIn(f, z.namelist())
-        sel = make_selection(self.ds, dict(BASE, axis="X"))
-        z2 = zipfile.ZipFile(io.BytesIO(self.ds.export_bundle(sel, after)))
-        self.assertIn("model_parameters_betas.csv", z2.namelist())
-        self.assertIn("scaling_rule_errors.csv", z2.namelist())
-
-    def test_static_figures(self):
-        import tempfile
-        from pathlib import Path
-        from pns_glm import plots
-        r, _ = self.ds.scaling_result(self.ss())
-        with tempfile.TemporaryDirectory() as td:
-            plots.plot_scaling_pair(r, r["pairs"][0], ("no_scaling", "geometric_mean", "best_axis"), Path(td) / "a.png")
-            plots.plot_scaling_errors(r, Path(td) / "b.png")
-            plots.plot_scaling_factors(r, Path(td) / "c.png")
-            self.assertTrue(all((Path(td) / f).stat().st_size > 1000 for f in ("a.png", "b.png", "c.png")))
-
-    def test_plotly_figures(self):
-        try:
-            from pns_glm.gui.figures import scaling_error_figure, scaling_factor_figure, scaling_pair_figure
-        except ImportError:
-            self.skipTest("plotly not installed in this environment")
-        r, _ = self.ds.scaling_result(self.ss())
-        f = scaling_pair_figure(r, r["pairs"][0], ("no_scaling", "geometric_mean"), self.ds.hw)
-        names = [t.name or "" for t in f.data]
-        self.assertTrue(all("lines" not in (t.mode or "") or len(t.x) == 2 for t in f.data if t.name != "reachable (hardware limit)"))
-        self.assertTrue(any(n == "reference S000: straight line" for n in names))   # points are never joined
-        self.assertTrue(any(n.startswith("X+Y: Geometric mean of the factors") for n in names))
-        self.assertTrue(any("reference S000 measured" == n for n in names))
-        self.assertGreater(len(scaling_error_figure(r).data), 0)
-        self.assertGreater(len(scaling_factor_figure(r).data), 0)
-        self.assertEqual(len(scaling_pair_figure(r, (), (), self.ds.hw).data), 0)    # message figure, no crash
-
-    def test_tab_view_sidebar_and_exports(self):
-        try:
-            from pns_glm.gui import app as A
-        except ImportError:
-            self.skipTest("dash not installed in this environment")
-        kids = A._scaling_children(self.ds, self.view)
-        self.assertGreaterEqual(len(kids), 8)
-        one = A._scaling_children(self.ds, dict(self.view, subjects=["S000"]))
-        self.assertIn("At least two subjects", one[0].children)
-        none = A._scaling_children(self.ds, dict(self.view, scale_targets=[]))
-        self.assertIn("at least one combined axis", none[0].children)
-        bad = A._scaling_children(self.ds, dict(self.view, scale_ref="nobody"))
-        self.assertIn("not among the selected subjects", bad[0].children)
-        ss = A._scale_selection(self.ds, dict(self.view, scale_pair="S001||S002"))
-        self.assertEqual(ss.pair, ("S001", "S002"))
-        data, name = A._mpl_export(self.ds, None, dict(self.view, scale_pair="S001||S002"), "png")
-        self.assertEqual(name, "scaling_S001_to_S002.png")
-        self.assertGreater(len(data), 1000)
-
-    def test_sidebar_groups_follow_the_tab(self):
-        try:
-            from pns_glm.gui import app as A
-        except ImportError:
-            self.skipTest("dash not installed in this environment")
-        hide = {"display": "none"}
-        for tab in ("line", "subjects", "model"):       # line controls + line bootstrap shown, scaling hidden
-            self.assertEqual(A.sidebar_styles(tab), ({}, hide, {}, hide))
-        self.assertEqual(A.sidebar_styles("scaling"), (hide, {}, hide, {}))
 
 
 if __name__ == "__main__":

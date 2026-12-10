@@ -119,77 +119,109 @@ def cmd_subject_curves(args) -> int:
     return 0
 
 
-def cmd_scaling(args) -> int:
-    """Axis scaling between subjects: predict a combined axis of a target subject from a reference subject."""
-    from .scaling import readable_tables, scaling_analysis, scaling_options, scaling_uncertainty, with_intervals
+def cmd_line_combination(args) -> int:
+    """Line combination between subjects: predict the line of a combined axis of a target subject from the reference's
+    line, using the rheobase and chronaxie ratios of the single axes."""
+    from .line_combination import EQUATIONS, line_combination_analysis, line_combination_options, readable_tables
     from .subject_curves import fit_all_sessions
     cfg = load_config(args.config)
-    opt = scaling_options(cfg.raw)
+    opt = line_combination_options(cfg.raw)
     if args.reference:
         opt["reference"] = args.reference
     if args.statuses:
         opt["statuses"] = tuple(args.statuses)
     if args.separated_value:
         opt["separated_value"] = args.separated_value
-    if args.no_interpolate:
-        opt["interpolate"] = False
     res = load_dataset(cfg)
     if res.pulses.empty:
         print("no pulse found"); return 1
-    lc = cfg.raw.get("lines", {}) or {}
-    level = float(lc.get("level", 0.95))
-    n_boot = int(args.bootstrap if args.bootstrap is not None else lc.get("n_boot", 200))
-    # the bootstrap needs the interval of each individual G50 (slower); the G50 and brackets themselves are identical
-    sessions = fit_all_sessions(res.pulses, level, with_ci=n_boot > 0)
-    r = scaling_analysis(sessions, opt)
+    level = float((cfg.raw.get("lines", {}) or {}).get("level", 0.95))
+    sessions = fit_all_sessions(res.pulses, level)
+    r = line_combination_analysis(sessions, opt)
     out = cfg.ensure_output_dir()
-    if n_boot > 0 and r["pairs"]:
-        unc = scaling_uncertainty(r, n_boot=n_boot, seed=int(lc.get("seed", 0)), level=level)
-        r = with_intervals(r, unc)
-    r["factors"].to_csv(out / "scaling_single_axis_factors.csv", index=False)
-    r["errors"].to_csv(out / "scaling_rule_errors.csv", index=False)
-    r["predictions"].to_csv(out / "scaling_predictions.csv", index=False)
-    r["summary"].to_csv(out / "scaling_rule_summary.csv", index=False)
-    r["unusable"].to_csv(out / "scaling_unusable_sessions.csv", index=False)
+    r["lines"].to_csv(out / "line_combination_lines.csv", index=False)
+    r["ratios"].to_csv(out / "line_combination_ratios.csv", index=False)
+    r["errors"].to_csv(out / "line_combination_errors.csv", index=False)
+    r["predictions"].to_csv(out / "line_combination_predictions.csv", index=False)
+    r["summary"].to_csv(out / "line_combination_summary.csv", index=False)
     print(f"Reference: {'each subject in turn' if opt['reference'] == 'each' else opt['reference']} | sessions used: "
           f"{', '.join(opt['statuses'])}" + (f" (separated -> {'Firth G50' if opt['separated_value'] == 'g50' else 'bracket midpoint'})"
-                                              if "separated" in opt["statuses"] else "")
-          + f" | reference: {'straight line through its points' if opt['interpolate'] else 'measured values at the same rise times'}")
+                                              if "separated" in opt["statuses"] else ""))
+    print("\nEquations")
+    for name, eq in EQUATIONS:
+        print(f"  {name}: {eq}")
     if not r["pairs"]:
-        print("No (reference, target) pair: check scaling.reference and that at least two subjects have data."); return 1
-    if r.get("bootstrap"):
-        print(f"Uncertainty: {int(100 * level)}% intervals in brackets, from {n_boot} measurement-bootstrap draws "
-              "(each session threshold redrawn within its own uncertainty). The main values are computed without bootstrap.")
-    if len(r["unusable"]):
-        print(f"{int(r['unusable']['n_sessions'].sum())} session(s) left out (no usable threshold): "
-              f"see scaling_unusable_sessions.csv")
+        print("No (reference, target) pair: check line_combination.reference and that at least two subjects have data.")
+        return 1
     tabs = readable_tables(r)
-    print("\nScale factor of each single axis = target threshold / reference threshold "
-          "(geometric mean over the common rise times; number of rise times in brackets)")
-    print(tabs["factors"].to_string(index=False))
+    print("\nLine of each subject x axis: rheobase R (mT/m), chronaxie c (us), (number of rise times)")
+    print(tabs["lines"].to_string(index=False))
+    print("\nRatios target / reference on the single axes: r_R / r_c")
+    print(tabs["ratios"].to_string(index=False))
     for t, tab in tabs["errors"].items():
         print(f"\n{t}: prediction error (%) of each rule, per pair (smaller is better)")
         print(tab.to_string(index=False))
     s = r["summary"]
     if len(s):
         print("\nAll combined axes together: mean prediction error (%) and number of (pair x combined axis) won")
-        cols = ["rank", "rule_label", "n_pairs", "mean_error_pct"] +             [c for c in ("mean_error_lo", "mean_error_hi") if c in s.columns] + ["max_error_pct", "n_wins"]
-        print(s[s["combined_axis"] == "all"][cols].round(1).rename(columns={"rule_label": "rule", "n_pairs": "n"})
-              .to_string(index=False))
-    print(f"\n-> {out}/scaling_*.csv (single_axis_factors, rule_errors, predictions, rule_summary, unusable_sessions)")
+        print(s[s["combined_axis"] == "all"][["rank", "rule_label", "n_pairs", "mean_error_pct", "max_error_pct", "n_wins"]]
+              .round(1).rename(columns={"rule_label": "rule", "n_pairs": "n"}).to_string(index=False))
+    print(f"\n-> {out}/line_combination_*.csv (lines, ratios, errors, predictions, summary)")
+    return 0
+
+
+def cmd_mean_lines(args) -> int:
+    """Straight threshold line of each subject on each axis and the mean line of the subjects (arithmetic mean of the
+    intercepts and slopes). Figures: all axes of one subject per figure, and all mean lines in one figure."""
+    from .axes import subject_sort_key
+    from .mean_lines import MEAN_EQUATIONS, complete_axes, mean_threshold_analysis
+    from .subject_curves import fit_all_sessions
+    cfg = load_config(args.config)
+    res = load_dataset(cfg)
+    if res.pulses.empty:
+        print("no pulse found"); return 1
+    level = float((cfg.raw.get("lines", {}) or {}).get("level", 0.95))
+    sessions = fit_all_sessions(res.pulses, level, with_ci=False)
+    if args.subjects:
+        sessions = sessions[sessions["subject"].isin(args.subjects)]
+    axes = args.axes or complete_axes(sessions)
+    r = mean_threshold_analysis(sessions, axes=axes, statuses=tuple(args.statuses), separated_value=args.separated_value)
+    out = cfg.ensure_output_dir()
+    r["lines"].to_csv(out / "subject_threshold_lines.csv", index=False)
+    r["mean"].to_csv(out / "mean_threshold_lines.csv", index=False)
+    print(f"Axes: {', '.join(axes)} | sessions used: {', '.join(args.statuses)}"
+          + (" (separated -> bracket midpoint)" if args.separated_value == "midpoint" else " (separated -> Firth G50)"))
+    print("\nEquations")
+    for name, eq in MEAN_EQUATIONS:
+        print(f"  {name}: {eq}")
+    print("\nLine of each subject x axis")
+    print(r["lines"][["subject", "axis", "rise_times_us", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us", "status"]]
+          .round(3).to_string(index=False))
+    print("\nMean line of the subjects per axis")
+    print(r["mean"].drop(columns=["intercept_mTm"]).round(3).to_string(index=False))
     if not args.no_figures:
-        from . import plots
-        fd = out / "figures"
-        fd.mkdir(exist_ok=True)
-        for old in fd.glob("scaling_*.png"):          # figures of pairs that no longer exist must not linger
-            old.unlink()
+        from .plots import plot_mean_lines_all_axes, plot_threshold_grid, plot_thresholds_all_axes
         hw = cfg.raw.get("hardware", {}) or {}
-        hwk = dict(g_max=float(hw.get("max_gradient_mTm", 200.0)), slew_max=float(hw.get("max_slew_Tm_s", 900.0)))
-        for ref, tgt in r["pairs"]:
-            plots.plot_scaling_pair(r, (ref, tgt), opt["rules_shown"], fd / f"scaling_{_safe(ref)}_to_{_safe(tgt)}.png", **hwk)
-        plots.plot_scaling_errors(r, fd / "scaling_rule_errors.png")
-        plots.plot_scaling_factors(r, fd / "scaling_single_axis_factors.png")
-        print(f"-> {fd}/scaling_*.png (one figure per pair, rule errors, single-axis factors)")
+        hwkw = dict(g_max=float(hw.get("max_gradient_mTm", 200.0)), slew_max=float(hw.get("max_slew_Tm_s", 900.0)))
+        fig_dir = out / "figures"
+        fig_dir.mkdir(exist_ok=True)
+        x_max = float(args.x_max)
+        for s in sorted(sessions["subject"].unique(), key=subject_sort_key):
+            plot_thresholds_all_axes(r["thresholds"][r["thresholds"]["subject"] == s],
+                                     r["censored"][r["censored"]["subject"] == s], r["lines"][r["lines"]["subject"] == s],
+                                     fig_dir / f"thresholds_{_safe(s)}.png", axes, title=f"{s}: threshold per axis",
+                                     x_max=x_max, **hwkw)
+        plot_mean_lines_all_axes(r["mean"], fig_dir / "thresholds_mean.png", axes,
+                                 title=f"Mean threshold line of {sessions['subject'].nunique()} subjects", x_max=x_max, **hwkw)
+        pul = res.pulses[res.pulses["axis"].isin(axes) & res.pulses["subject"].isin(sessions["subject"].unique())]
+        for s in sorted(sessions["subject"].unique(), key=subject_sort_key):     # one panel per axis
+            plot_threshold_grid(pul[pul["subject"] == s], r["thresholds"][r["thresholds"]["subject"] == s],
+                                r["censored"][r["censored"]["subject"] == s], r["lines"][r["lines"]["subject"] == s],
+                                fig_dir / f"thresholds_grid_{_safe(s)}.png", axes, x_max=x_max, **hwkw)
+        plot_threshold_grid(pul, r["thresholds"], r["censored"], r["lines"], fig_dir / "thresholds_grid_mean.png", axes,
+                            mean=r["mean"], x_max=x_max, **hwkw)
+        print(f"\n-> {fig_dir}/thresholds_*.png")
+    print(f"-> {out}/subject_threshold_lines.csv, mean_threshold_lines.csv")
     return 0
 
 
@@ -266,6 +298,135 @@ def cmd_run_all(args) -> int:
     return 0
 
 
+def cmd_berkeley(args) -> int:
+    """Berkeley thresholds: data summary, quality checks, threshold line of each subject and mean line (same method as
+    `mean-lines`). CSV files in <output_dir>/berkeley/."""
+    from .berkeley import berkeley_line_analysis, berkeley_summary, load_berkeley, select_berkeley_subjects
+    from .config import PROJECT_DIR
+    from .mean_lines import MEAN_EQUATIONS
+    cfg = load_config(args.config)
+    b = load_berkeley(cfg.raw, PROJECT_DIR)
+    if b["raw"].empty:
+        print(f"no Berkeley file in {b['options']['dir']} (berkeley.dir / berkeley.file_pattern in config.yaml)"); return 1
+    ses = b["sessions"]
+    subs = select_berkeley_subjects(ses, args.sexes, (args.age_min, args.age_max))
+    r = berkeley_line_analysis(ses, args.axes, subs)
+    out = cfg.ensure_output_dir() / "berkeley"
+    out.mkdir(exist_ok=True)
+    summ = berkeley_summary(b["raw"])
+    for name, df in (("data_summary", summ), ("quality_checks", b["issues"]), ("sessions", ses),
+                     ("subject_threshold_lines", r["lines"]), ("mean_threshold_lines", r["mean"])):
+        df.to_csv(out / f"berkeley_{name}.csv", index=False)
+    excl = b["options"]["exclude"]
+    print(f"Berkeley: {ses['subject'].nunique()} subject(s), {len(subs)} after the filters; "
+          f"{(ses['status'] == 'ok').sum()} thresholds, {(ses['status'] == 'no_stimulation').sum()} No_PNS (censored); "
+          f"{len(excl)} excluded cell rule(s)")
+    print("\nData per axis x rise time")
+    print(summ.round(1).to_string(index=False))
+    print("\nQuality checks (nothing removed; use berkeley.exclude in config.yaml)")
+    print(b["issues"].round(1).to_string(index=False) if len(b["issues"]) else "  none")
+    print("\nEquations")
+    for name, eq in MEAN_EQUATIONS:
+        print(f"  {name}: {eq}")
+    print("\nLine of each subject x axis")
+    print(r["lines"][["subject", "axis", "rise_times_us", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us", "status"]]
+          .round(3).to_string(index=False))
+    print("\nMean line of the subjects per axis")
+    print(r["mean"].drop(columns=["intercept_mTm", "subjects"]).round(3).to_string(index=False))
+    print(f"\n-> {out}")
+    return 0
+
+
+def cmd_compare_berkeley(args) -> int:
+    """Our thresholds and mean lines against Berkeley's (axes X, Y, Z), see berkeley_compare.py. CSV in
+    <output_dir>/berkeley/compare_*.csv."""
+    from .berkeley import load_berkeley, select_berkeley_subjects
+    from .berkeley_compare import EQUATIONS, compare_with_berkeley
+    from .config import PROJECT_DIR
+    from .subject_curves import fit_all_sessions
+    cfg = load_config(args.config)
+    b = load_berkeley(cfg.raw, PROJECT_DIR)
+    if b["sessions"].empty:
+        print("no Berkeley data (berkeley.dir in config.yaml)"); return 1
+    res = load_dataset(cfg)
+    if res.pulses.empty:
+        print("no pulse found"); return 1
+    ses = fit_all_sessions(res.pulses, float((cfg.raw.get("lines", {}) or {}).get("level", 0.95)), with_ci=False)
+    ours = args.subjects or sorted(ses["subject"].unique())
+    bsub = select_berkeley_subjects(b["sessions"], args.sexes, (args.age_min, args.age_max))
+    opt = b["options"]
+    c = compare_with_berkeley(ses, b["sessions"], args.axes, ours, bsub, opt["compare_n_boot"], opt["compare_seed"])
+    out = cfg.ensure_output_dir() / "berkeley"
+    out.mkdir(exist_ok=True)
+    for k in ("points", "summary", "lines", "values"):
+        c[k].to_csv(out / f"compare_{k}.csv", index=False)
+    print(f"Our subjects: {', '.join(ours)} | Berkeley subjects: {len(bsub)} | bootstrap: {opt['compare_n_boot']} "
+          f"replicates, seed {opt['compare_seed']}")
+    print("\nEquations")
+    for n, e in EQUATIONS:
+        print(f"  {n}: {e}")
+    print("\nOur thresholds in the Berkeley distribution (same rise time)")
+    print(c["summary"].round(3).to_string(index=False))
+    print("\nMean lines (Berkeley 95 % bootstrap interval)")
+    print(c["lines"].round(2).to_string(index=False))
+    print("\nMean lines at our rise times")
+    print(c["values"].round(2).to_string(index=False))
+    print("\nEach of our thresholds")
+    print(c["points"].round(1).to_string(index=False))
+    print(f"\n-> {out}")
+    return 0
+
+
+def cmd_import_simulations(args) -> int:
+    """MATLAB figures of simulated thresholds -> one CSV read by the GUI (simulations.file) + a summary."""
+    from pathlib import Path
+    from .config import PROJECT_DIR
+    from .simulations import import_simulations, simulation_options, simulation_summary
+    cfg = load_config(args.config)
+    opt = simulation_options(cfg.raw, PROJECT_DIR)
+    sources = [Path(s) for s in args.sources] if args.sources else opt["sources"]
+    unit = args.tau_unit or opt["tau_unit"]
+    if not sources:
+        print("no source folder: set simulations.sources in config.local.yaml or pass --sources"); return 1
+    missing = [str(s) for s in sources if not Path(s).is_dir()]
+    if missing:
+        print("source folder(s) not found: " + ", ".join(missing)); return 1
+    sim = import_simulations(sources, unit, opt["amplitude"])
+    if sim.empty:
+        print("no <model>_<axes>_axis.fig file found in the source folders"); return 1
+    out = Path(args.out) if args.out else opt["file"]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    sim.to_csv(out, index=False)
+    summ = simulation_summary(sim)
+    summ.to_csv(out.with_name("simulation_summary.csv"), index=False)
+    print(f"{sim['model'].nunique()} model(s), {sim.groupby(['model', 'axis']).ngroups} model x axis, "
+          f"{sim.groupby(['model', 'axis', 'line']).ngroups} lines (rise time unit in the figures: {unit}; "
+          f"amplitude in the figures: {opt['amplitude']}"
+          + (", converted to the gradient norm: x sqrt(number of axes)" if opt["amplitude"] == "per_channel" else "")
+          + ")")
+    print("\nLowest simulated threshold (mT/m, gradient norm) at both ends of the simulated rise times, "
+          "and the nerve segment")
+    print(summ.round(2).to_string(index=False))
+    print(f"\n-> {out}\n-> {out.with_name('simulation_summary.csv')}")
+    return 0
+
+
+def cmd_bundle(args) -> int:
+    """Self-contained folder (code, data, simulations, config, launchers) to run the GUI elsewhere."""
+    from .bundle import make_bundle
+    from .config import PROJECT_DIR
+    cfg = load_config(args.config)
+    try:
+        r = make_bundle(cfg, PROJECT_DIR, args.dest, overwrite=args.overwrite, include_fig=not args.no_fig)
+    except (FileExistsError, ValueError) as e:
+        print(e); return 1
+    print(f"-> {r['dest']}")
+    print(f"   {r['n_files']} session files of {len(r['subjects'])} subject(s), {r['n_sim_rows']} simulation rows, "
+          f"{r['n_fig_sources']} simulation source folder(s), {len(r['berkeley_files'])} Berkeley file(s)")
+    print("   First time: setup_env.bat; then run_gui.bat (see README_GUI.txt). Contains participant data: do not share.")
+    return 0
+
+
 def cmd_gui(args) -> int:
     """Interactive explorer (Dash). Open the printed address in a browser."""
     from .gui.app import create_app
@@ -334,17 +495,53 @@ def main(argv=None) -> int:
     a.add_argument("--sex", choices=["F", "M"], default=None)
     a.add_argument("--no-figures", action="store_true", help="skip the static figures")
     a.set_defaults(func=cmd_run_all)
-    s = sub.add_parser("scaling", help="axis scaling between subjects: predict a combined axis from a reference subject")
-    s.add_argument("--config", default=None)
-    s.add_argument("--reference", default=None, help="'each' (every subject in turn) or a subject name (default: scaling.reference)")
-    s.add_argument("--statuses", nargs="+", default=None, help="session statuses used (default: scaling.statuses)")
-    s.add_argument("--separated-value", choices=["midpoint", "g50"], default=None,
-                   help="threshold of a separated session (default: scaling.separated_value)")
-    s.add_argument("--no-interpolate", action="store_true", help="use only rise times measured on both subjects (no straight line for the reference)")
-    s.add_argument("--no-figures", action="store_true", help="skip the static figures")
-    s.add_argument("--bootstrap", type=int, default=None,
-                   help="measurement-bootstrap draws for the intervals (default: lines.n_boot; 0 = no interval)")
-    s.set_defaults(func=cmd_scaling)
+    lc = sub.add_parser("line-combination",
+                        help="line combination between subjects: rheobase and chronaxie ratios predict a combined axis")
+    lc.add_argument("--config", default=None)
+    lc.add_argument("--reference", default=None,
+                    help="'each' (every subject in turn) or a subject name (default: line_combination.reference)")
+    lc.add_argument("--statuses", nargs="+", default=None, help="session statuses used (default: line_combination.statuses)")
+    lc.add_argument("--separated-value", choices=["midpoint", "g50"], default=None,
+                    help="threshold of a separated session (default: line_combination.separated_value)")
+    lc.set_defaults(func=cmd_line_combination)
+    ml = sub.add_parser("mean-lines", help="threshold line of each subject on each axis and the mean line of the subjects")
+    ml.add_argument("--config", default=None)
+    ml.add_argument("--axes", nargs="+", default=None,
+                    help="axes (default: axes measured at every rise time by every subject)")
+    ml.add_argument("--subjects", nargs="+", default=None, help="subjects to use (default: all)")
+    ml.add_argument("--statuses", nargs="+", default=["ok", "separated"], help="session statuses used as thresholds")
+    ml.add_argument("--separated-value", choices=["midpoint", "g50"], default="midpoint",
+                    help="threshold of a separated session")
+    ml.add_argument("--x-max", type=float, default=600.0, help="right end of the rise-time axis of the figures (us)")
+    ml.add_argument("--no-figures", action="store_true", help="skip the figures")
+    ml.set_defaults(func=cmd_mean_lines)
+    bk = sub.add_parser("berkeley", help="Berkeley thresholds: checks, subject lines and mean line (as mean-lines)")
+    bk.add_argument("--config", default=None)
+    bk.add_argument("--axes", nargs="+", default=["X", "Y", "Z"])
+    bk.add_argument("--sexes", nargs="+", default=None, help="F and/or M (default: both)")
+    bk.add_argument("--age-min", type=float, default=0.0)
+    bk.add_argument("--age-max", type=float, default=200.0)
+    bk.set_defaults(func=cmd_berkeley)
+    cb = sub.add_parser("compare-berkeley", help="our thresholds and mean lines against Berkeley's (X, Y, Z)")
+    cb.add_argument("--config", default=None)
+    cb.add_argument("--axes", nargs="+", default=["X", "Y", "Z"])
+    cb.add_argument("--subjects", nargs="+", default=None, help="our subjects (default: all)")
+    cb.add_argument("--sexes", nargs="+", default=None, help="Berkeley subjects: F and/or M (default: both)")
+    cb.add_argument("--age-min", type=float, default=0.0)
+    cb.add_argument("--age-max", type=float, default=200.0)
+    cb.set_defaults(func=cmd_compare_berkeley)
+    si = sub.add_parser("import-simulations", help="MATLAB .fig of simulated thresholds -> CSV used by the GUI")
+    si.add_argument("--config", default=None)
+    si.add_argument("--sources", nargs="+", default=None, help="folders of <model>_<axes>_axis.fig (default: simulations.sources)")
+    si.add_argument("--tau-unit", choices=["ms", "us", "s"], default=None, help="unit of the rise time in the figures")
+    si.add_argument("--out", default=None, help="CSV to write (default: simulations.file)")
+    si.set_defaults(func=cmd_import_simulations)
+    b = sub.add_parser("bundle", help="self-contained folder (code, data, simulations, launchers) to run the GUI")
+    b.add_argument("dest", help="folder to create (outside the project)")
+    b.add_argument("--config", default=None)
+    b.add_argument("--overwrite", action="store_true", help="replace the folder if it exists")
+    b.add_argument("--no-fig", action="store_true", help="do not copy the source .fig files of the simulations")
+    b.set_defaults(func=cmd_bundle)
     g = sub.add_parser("gui", help="interactive explorer (browser)")
     g.add_argument("--config", default=None)
     g.add_argument("--host", default=None)

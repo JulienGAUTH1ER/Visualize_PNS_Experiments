@@ -78,6 +78,32 @@ class TestSessionParsing(unittest.TestCase):
         self.assertEqual(m["session_date"], pd.Timestamp("2026-12-02 18:44:59"))
         self.assertEqual(codes(pd.DataFrame(s.issues), "NO_STIMULATION").shape[0], 1)
 
+    def test_axis_variant_from_file_name(self):
+        from pns_glm.axes import axis_sort_key, axis_variant, base_axis, components
+        from pns_glm.parsing import file_variant
+        x = make_text(FIVE_NO, vec="[1.0, 0.0, 0.0]")
+        plain = write_session(self.root, "subj_001", "subject_risetime_120.0_axis_[1.0, 0.0, 0.0]_20261209.txt", x)
+        shift = write_session(self.root, "subj_001", "subject_risetime_120.0_axis_[1.0, 0.0, 0.0]_shift_20mm_2026.txt",
+                              make_text(FIVE_NO, vec="[1.0, 0.0, 0.0]", date="2026-12-02 19:00:00"))
+        self.assertEqual(parse_session_file(plain, axis_variants=["shift_20mm"]).meta["axis"], "X")
+        self.assertEqual(parse_session_file(shift, axis_variants=["shift_20mm"]).meta["axis"], "X shift_20mm")
+        self.assertEqual(parse_session_file(shift).meta["axis"], "X")                 # no variant configured
+        self.assertIsNone(file_variant("a_noshift_20mm_b.txt", ["shift_20mm"]))       # whole tag only
+        self.assertEqual(file_variant("a_SHIFT_20MM.txt", ["shift_20mm"]), "shift_20mm")
+        self.assertEqual((base_axis("X shift_20mm"), axis_variant("X shift_20mm"), axis_variant("X")),
+                         ("X", "shift_20mm", ""))
+        self.assertEqual(components("X+Y shift_20mm"), ["X", "Y"])
+        self.assertEqual(sorted(["Y", "X+Y", "X shift_20mm", "X"], key=axis_sort_key), ["X", "X shift_20mm", "Y", "X+Y"])
+
+    def test_axis_variant_in_dataset(self):
+        x = lambda d: make_text(FIVE_NO, vec="[1.0, 0.0, 0.0]", date=d)
+        write_session(self.root, "subj_001", "a_axis_X_2026.txt", x("2026-12-02 18:00:00"))
+        write_session(self.root, "subj_001", "a_axis_X_shift_20mm_2026.txt", x("2026-12-02 19:00:00"))
+        write_info(self.root, INFO_OK)
+        res = load_dataset(load_config(write_config(self.root, variants=["shift_20mm"])))
+        self.assertEqual(sorted(res.pulses["axis"].unique()), ["X", "X shift_20mm"])
+        self.assertEqual(res.pulses.groupby("axis").size().tolist(), [5, 5])
+
     def test_subject_is_folder_name_not_field(self):
         f = write_session(self.root, "subj_007", "s.txt", make_text(FIVE_NO, field="test"))
         s = parse_session_file(f)

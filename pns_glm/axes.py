@@ -30,9 +30,22 @@ def axis_name(vec) -> str:
     return pipeline_axis(axis_label(vec))
 
 
+def base_axis(label: str) -> str:
+    """Gradient direction of an axis name, without its variant tag: 'X shift_20mm' -> 'X', 'X+Y' -> 'X+Y'."""
+    return str(label).split(" ", 1)[0]
+
+
+def axis_variant(label: str) -> str:
+    """Variant tag of an axis name ('' if none): 'X shift_20mm' -> 'shift_20mm'."""
+    p = str(label).split(" ", 1)
+    return p[1] if len(p) > 1 else ""
+
+
 def axis_sort_key(label: str):
+    """X, Y, Z first, then the other axes; a variant ('X shift_20mm') right after its base axis."""
     simple = {"X": 0, "Y": 1, "Z": 2}
-    return (0, simple[label], "") if label in simple else (1, 0, label)
+    b, v = base_axis(label), axis_variant(label)
+    return (0, simple[b], "", v) if b in simple else (1, 0, b, v)
 
 
 def subject_sort_key(s):
@@ -42,6 +55,7 @@ def subject_sort_key(s):
 
 def axis_vector(label: str) -> np.ndarray:
     """'X' -> [1,0,0]; 'X-Y' -> [1,-1,0]/sqrt2; '+Y+Z' -> [0,1,1]/sqrt2 (unit vector)."""
+    label = base_axis(label)
     toks = re.findall(r"([+-]?)([XYZ])", str(label).upper())
     if not toks or "".join(s + n for s, n in toks).lstrip("+") != str(label).upper().lstrip("+"):
         raise ValueError(f"unknown axis label {label!r}")
@@ -53,7 +67,7 @@ def axis_vector(label: str) -> np.ndarray:
 
 def components(label: str) -> list:
     """Single axes involved in an axis name: 'X-Y' -> ['X', 'Y']."""
-    return [n for n in "XYZ" if n in str(label).upper()]
+    return [n for n in "XYZ" if n in base_axis(label).upper()]
 
 
 def target_axes(axes) -> list:
@@ -100,3 +114,12 @@ def line_values(tau_known, g_known, tau_new) -> np.ndarray:
         inside = ~exact & (t >= x[0]) & (t <= x[-1])
         out[inside] = np.interp(t[inside], x, y)
     return out
+
+
+def extend_line(line: dict, x_max: float) -> dict:
+    """The same straight line (given by two points tau_us / mTm) drawn over the whole figure, from rise time 0 to
+    `x_max` (display only: no value is ever read on the extended part)."""
+    t, g = np.asarray(line["tau_us"], float), np.asarray(line["mTm"], float)
+    b = (g[1] - g[0]) / (t[1] - t[0])
+    x = np.array([0.0, float(x_max)])
+    return dict(tau_us=x, mTm=g[0] + b * (x - t[0]))

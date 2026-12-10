@@ -29,6 +29,7 @@ class Config:
     min_subjects_per_axis: int
     plausible: dict
     model_spec: ModelSpec
+    axis_variants: tuple = ()          # file-name tags -> separate axis "<axis> <tag>" (parsing.axis_variants)
 
     def ensure_output_dir(self) -> Path:
         self.output_dir.mkdir(parents=True, exist_ok=True)
@@ -66,6 +67,8 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
 
     paths, parsing, quality = raw.get("paths", {}), raw.get("parsing", {}), raw.get("quality", {})
     data_root = Path(paths["data_root"]).expanduser()
+    if not data_root.is_absolute():                     # relative -> next to the config file (portable folder)
+        data_root = cfg_path.resolve().parent / data_root
     out_dir = Path(paths.get("output_dir", "outputs"))
     if not out_dir.is_absolute():
         out_dir = cfg_path.resolve().parent / out_dir
@@ -87,4 +90,5 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
         min_subjects_per_axis=int(quality.get("min_subjects_per_axis", 5)),
         plausible=quality.get("plausible", {}),
         model_spec=_model_spec(raw.get("model", {}) or {}),
+        axis_variants=tuple(str(t) for t in (parsing.get("axis_variants") or ())),
     )

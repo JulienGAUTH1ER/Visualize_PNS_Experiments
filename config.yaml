@@ -24,6 +24,9 @@ parsing:
   # A file saved twice (same subject, axis, tau, date and identical pulses) would count its
   # pulses twice under pooling=all. true -> keep the first copy only and flag it in the report.
   drop_exact_duplicates: true
+  # Tags in the session FILE NAME that make a separate axis, analysed like any other axis: a file of axis X whose name
+  # contains "_shift_20mm_" belongs to the axis "X shift_20mm" (e.g. to compare shifted with unshifted measurements).
+  axis_variants: [shift_20mm]
   # NOTE: 'Gradient (mT/m)' is the amplitude of the NORM of the gradient vector (also for
   # combined axes such as X+Y). The column is used as-is.
 
@@ -52,14 +55,36 @@ lines:
   seed: 0
   n_grid: 60                     # points of the G50(tau) curve
 
-scaling:                         # axis scaling BETWEEN subjects: predict a combined axis of a target subject from a reference subject
+line_combination:                # BETWEEN subjects: rheobase and chronaxie ratios of the single axes predict a combined-axis line
   reference: each                # 'each' = every subject is the reference in turn, or one subject name
   targets: [X+Y, X+Z, Y+Z]       # combined axes to predict
-  statuses: [ok, separated]      # individual sessions used; other statuses (no_stimulation, ...) are left out and listed
+  statuses: [ok, separated]      # sessions used in the lines; no_stimulation sessions are never used in a line
   separated_value: midpoint      # separated session: midpoint of [highest No, lowest Yes] | g50 (Firth G50)
-  interpolate: true              # true: reference value = its least-squares straight line G = a + b*tau (never extrapolated); false: same rise times only
-  rules_shown: [no_scaling, geometric_mean, best_axis]   # rules drawn in the figures (no_scaling, factor_X, factor_Y, factor_Z,
-                                 # geometric_mean, arithmetic_mean, smallest, largest, best_axis)
+  rules_shown: [no_change, geometric_mean, rheobase_only]   # rules drawn in the figures (no_change, axis_1, axis_2,
+                                 # geometric_mean, arithmetic_mean, smallest, largest, rheobase_only, chronaxie_only)
+
+simulations:                     # simulated thresholds (body models), compared with the measurements in the GUI
+  file: 'simulations/simulation_lines.csv'   # relative to this project folder; written by `import-simulations`
+  sources: []                    # folders with <model>_<axes>_axis.fig files (put the real folders in config.local.yaml)
+  tau_unit: ms                   # unit of the rise time (x values) in the .fig files: ms | us | s
+  amplitude: per_channel         # threshold in the .fig files: per_channel (every coil at G, axes_weights [1 1 0] ...:
+                                 # converted to the gradient norm, x sqrt(number of axes), like the measurements) | norm
+  same_sex_models: {M: MZygote, F: FZygote}   # scale factor, reference "same sex": model each subject is compared with
+  scale_n_boot: 2000             # scale factor: bootstrap replicates over the subjects (95 % intervals, ours vs Berkeley)
+  scale_seed: 0
+
+berkeley:                        # thresholds measured at Berkeley (same methods as ours), X / Y / Z axes only
+  dir: 'external/berkeley'       # relative to this project folder (not versioned: participant data)
+  file_pattern: 'Berkeley data {axis} axis.csv'   # {axis} = X, Y, Z as written in the file names
+  tau_unit: us                   # unit of the rise time in the column names G<a>_<tau>: us | ms | s
+  axis_map: {X: X, Y: Y, Z: Z}   # Berkeley axis -> our axis (same scanner axis convention)
+  subject_prefix: BK             # Berkeley subject n -> BK<n> (never mixed with our subjects)
+  max_gradient_mTm: 200.0        # highest gradient that can be played (No_PNS drawn at min(slew * tau, this))
+  max_slew_Tm_s: 900.0
+  outlier_mad: 3.5               # quality check: flag |log G - median| > this x robust SD (same axis x rise time)
+  exclude: []                    # cells left out, e.g. [{subject: 10, axis: Y, tau_us: 100}] (tau_us omitted = all)
+  compare_n_boot: 2000           # comparison with our data: bootstrap replicates over the Berkeley subjects
+  compare_seed: 0
 
 hardware:                        # gradient system limits (same values as the experiment GUI)
   max_gradient_mTm: 200.0

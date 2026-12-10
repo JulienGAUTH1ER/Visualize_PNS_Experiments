@@ -49,10 +49,11 @@ def write_info(root: Path, rows: list[dict]):
     pd.DataFrame(rows).to_excel(Path(root) / "subjects_info.xlsx", index=False)
 
 
-def write_config(root: Path, pooling="all", dedup=True) -> Path:
+def write_config(root: Path, pooling="all", dedup=True, variants=()) -> Path:
     cfg = Path(root) / "config.yaml"
     cfg.write_text(
         f"paths:\n  data_root: '{root}'\n  output_dir: 'out'\nparsing:\n  pooling: {pooling}\n  drop_exact_duplicates: {str(dedup).lower()}\n"
+        f"  axis_variants: [{', '.join(variants)}]\n"
         "quality:\n  min_subjects_per_axis: 5\n  plausible:\n    age_years: [10, 100]\n    bmi: [14, 50]\n",
         encoding="utf-8")
     return cfg

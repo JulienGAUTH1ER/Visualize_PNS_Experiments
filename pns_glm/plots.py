@@ -19,6 +19,7 @@ from .subject_curves import psychometric
 
 STIM, NOSTIM = "red", "green"                    # same colours as the experiment GUI
 LINE, THRESH, REACH = "#1565c0", "#ff8c00", "#e5e5e5"
+SIM_COLOURS = ["#7c3aed", "#db2777", "#0d9488", "#b45309"]   # simulated thresholds, one colour per body model
 INK = "#1f2937"
 plt.rcParams.update({"font.size": 10, "axes.spines.top": False, "axes.spines.right": False,
                      "axes.edgecolor": "#9ca3af", "axes.labelcolor": INK, "text.color": INK,
@@ -34,11 +35,13 @@ def _reachable_polygon(ax, x_max_us, g_max, slew_max):
 
 
 def plot_axis_line(df_axis, curve, params, sessions, out, title=None,
-                   g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_PER_S):
+                   g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_PER_S, mean=None, sim=None,
+                   sim_mean=None, sim_scaled=None, berkeley=None):
     """Strength-duration plot of one axis: G vs rise time. Pulses red/green, model line + band,
-    per-session G50 (blue points, with their 95% interval)."""
-    fig, ax = plt.subplots(figsize=(7.8, 5.4))
-    x_max = max(1000.0, float(df_axis["tau_us"].max()) + 100)
+    per-session G50 (blue points, with their 95% interval). `mean` (optional, `mean_lines.mean_threshold_analysis` of
+    this axis): the subjects' threshold lines (dotted) and their mean line (black) are added."""
+    fig, ax = plt.subplots(figsize=(8.4, 5.8))     # legend outside, on the right
+    x_max = max(600.0, float(df_axis["tau_us"].max()) + 150)   # measured range + margin (readable)
     y_max = g_max * 1.2
     _reachable_polygon(ax, x_max, g_max, slew_max)
     tau_us = curve["tau_ms"] * 1000
@@ -70,11 +73,30 @@ def plot_axis_line(df_axis, curve, params, sessions, out, title=None,
                  + ("   negative slope" if c < 0 else ""))
     else:
         head += "\nline not identifiable (single rise time)"
+    if mean is not None:
+        _mean_overlay(ax, mean, x_max)
+    for i, (m, d) in enumerate((sim or {}).items()):           # lowest simulated threshold per body model
+        if d is not None and len(d):
+            ax.plot(d["tau_us"], d["G_min_mTm"], color=SIM_COLOURS[i % len(SIM_COLOURS)], lw=2.4, ls="-.", zorder=6,
+                    label=f"simulation {m}: lowest threshold")
+            y_max = max(y_max, float(d["G_min_mTm"].max()) * 1.05)
+    if sim_mean is not None and len(sim_mean):                 # mean of the models' lowest thresholds
+        ax.plot(sim_mean["tau_us"], sim_mean["G_mean_mTm"], color="#374151", lw=3.2, ls="-.", zorder=6,
+                label=f"simulation mean of {int(sim_mean['n_models'].iloc[0])} models")
+        y_max = max(y_max, float(sim_mean["G_mean_mTm"].max()) * 1.05)
+    if berkeley is not None:                                   # (analysis, show) of gui.state.berkeley_analysis
+        _berkeley_overlay(ax, berkeley[0], set(berkeley[1] or ()), x_max)
+    if sim_scaled is not None:                                 # (curve alpha x G_sim, label) or a list of them
+        for i, (d, lab) in enumerate([sim_scaled] if isinstance(sim_scaled, tuple) else sim_scaled):
+            if len(d):
+                ax.plot(d["tau_us"], d["G_pred_mTm"], color="#15803d", lw=3.2, ls=(":", "-.")[i % 2], zorder=6,
+                        label=lab)
+                y_max = max(y_max, float(d["G_pred_mTm"].max()) * 1.05)
     ax.set_title(head, loc="left", fontsize=10)
     ax.set_xlim(0, x_max); ax.set_ylim(0, y_max)
     ax.set_xlabel("rise time (µs)"); ax.set_ylabel("gradient amplitude (mT/m)")
-    ax.legend(loc="upper left", fontsize=8.5)
-    fig.tight_layout(); fig.savefig(out); plt.close(fig)
+    leg = ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=8.5)   # outside: never over the data
+    fig.tight_layout(); fig.savefig(out, bbox_inches="tight", bbox_extra_artists=[leg]); plt.close(fig)
 
 
 def plot_subject_curves(d_subject, sessions, out, title=None,
@@ -123,10 +145,11 @@ def plot_subject_curves(d_subject, sessions, out, title=None,
 
 
 def plot_subject_lines(df_axis, sub_curves, out, axis, g_max=MAX_GRADIENT_MT_PER_M,
-                       slew_max=MAX_SLEW_T_PER_M_PER_S):
-    """Threshold line of every subject (colour per subject), pulses red/green behind."""
-    fig, ax = plt.subplots(figsize=(7.8, 5.4))
-    x_max = max(1000.0, float(df_axis["tau_us"].max()) + 100)
+                       slew_max=MAX_SLEW_T_PER_M_PER_S, berkeley=None):
+    """Threshold line of every subject (colour per subject), pulses red/green behind. `berkeley` = (analysis, show)
+    of gui.state.berkeley_analysis: Berkeley overlay as on the threshold-line figure."""
+    fig, ax = plt.subplots(figsize=(8.4, 5.8))     # legend outside, on the right
+    x_max = max(600.0, float(df_axis["tau_us"].max()) + 150)   # measured range + margin (readable)
     y_max = g_max * 1.2
     _reachable_polygon(ax, x_max, g_max, slew_max)
     yes = df_axis["stimulated"].to_numpy() == 1
@@ -140,99 +163,262 @@ def plot_subject_lines(df_axis, sub_curves, out, axis, g_max=MAX_GRADIENT_MT_PER
             col = LINE if n_sub <= 1 else cmap(i % 10)
             ax.plot(g["tau_ms"] * 1000, g["g50"], color=col, lw=1.8, ls=ls, zorder=3,
                     label=f"line per subject ({method})" if i == 0 else None)
+    if berkeley is not None:
+        _berkeley_overlay(ax, berkeley[0], set(berkeley[1] or ()), x_max)
     ax.set_xlim(0, x_max); ax.set_ylim(0, y_max)
     ax.set_xlabel("rise time (µs)"); ax.set_ylabel("gradient amplitude (mT/m)")
     ax.set_title(f"Axis {axis}: threshold line per subject ({n_sub} subject(s))", loc="left")
-    ax.legend(loc="upper left", fontsize=8.5)
-    fig.tight_layout(); fig.savefig(out); plt.close(fig)
+    leg = ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=8.5)   # outside: never over the data
+    fig.tight_layout(); fig.savefig(out, bbox_inches="tight", bbox_extra_artists=[leg]); plt.close(fig)
 
 
-# ----------------------------------------------------------------------------------------------
-# Axis scaling between subjects
-# ----------------------------------------------------------------------------------------------
-def plot_scaling_pair(result, pair, rules, out, g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_PER_S):
-    """One panel per combined axis for one (reference, target) pair: measured points of the reference (blue) and of the
-    target (black; open = midpoint of a separated session), each with its least-squares straight line (points are never
-    joined), and the prediction of each rule: dashed line = factor x reference line, diamonds = predicted points."""
-    from .scaling import extend_line, pair_plot_data, rule_legend
-    data = pair_plot_data(result, pair, rules)
-    ref, tgt = pair
-    n = max(len(data), 1)
-    fig, axes = plt.subplots(1, n, figsize=(5.6 * n, 7.2), sharey=True, squeeze=False)
-    xs = [v for d in data for v in list(d["reference"]["tau_us"]) + list(d["target"]["tau_us"])]
-    x_max = max(xs + [500.0]) * 1.15
-    ys = [v for d in data for v in list(d["reference"]["mTm"]) + list(d["target"]["mTm"]) + [y for r in d["rules"] for y in r["mTm"]]]
-    y_max = min(max(ys + [50.0]) * 1.15, g_max * 1.05)
-    for ax, d in zip(axes[0], data):
+# ------------------------------------------------------------------ thresholds of every axis, mean of the subjects
+AXIS_COLOURS = {"X": "#1f77b4", "Y": "#2ca02c", "Z": "#d62728", "X+Y": "#17becf", "X+Z": "#9467bd", "Y+Z": "#bcbd22",
+                "X+Y+Z": "#ff7f0e", "X-Y": "#8c564b", "X-Z": "#e377c2", "Y-Z": "#7f7f7f", "X-Y-Z": "#393b79"}
+MEAN_COL = "#111827"
+
+
+def _axis_colour(axis, i):
+    return AXIS_COLOURS.get(axis, plt.get_cmap("tab10")(i % 10))
+
+
+def _draw_line(ax, a, b, lo, hi, x_max, colour, lw, label, zorder=3):
+    """Straight line a + b*tau: solid over [lo, hi] (measured rise times), dashed from 0 to x_max (display only)."""
+    x = np.array([0.0, x_max])
+    ax.plot(x, a + b * x, color=colour, lw=lw * 0.6, ls=(0, (4, 3)), alpha=0.7, zorder=zorder)
+    if np.isfinite(lo) and np.isfinite(hi):
+        xs = np.array([lo, hi])
+        ax.plot(xs, a + b * xs, color=colour, lw=lw, zorder=zorder + 0.1, label=label)
+    else:
+        ax.plot([], [], color=colour, lw=lw, label=label)
+
+
+def _mean_overlay(ax, analysis, x_max):
+    """Subjects' threshold lines (dotted, colour per subject) + their mean line (black)."""
+    cmap = plt.get_cmap("tab10")
+    for i, (_, l) in enumerate(analysis["lines"].iterrows()):
+        if np.isfinite(l["intercept_mTm"]) and np.isfinite(l["slope_mTm_per_us"]):
+            x = np.array([0.0, x_max])
+            ax.plot(x, l["intercept_mTm"] + l["slope_mTm_per_us"] * x, color=cmap(i % 10), lw=1.3, ls=":",
+                    zorder=3, label=f"{l['subject']}: threshold line")
+    m = analysis["mean"]
+    if len(m) and np.isfinite(m.iloc[0]["intercept_mTm"]):
+        r = m.iloc[0]
+        _draw_line(ax, r["intercept_mTm"], r["slope_mTm_per_us"], r["tau_min_us"], r["tau_max_us"], x_max, MEAN_COL,
+                   3.0, f"mean threshold line ({int(r['n_subjects'])} subjects)", zorder=6)
+
+
+BERK_COL = "#ea580c"
+
+
+def _berkeley_overlay(ax, an, show, x_max):
+    """Berkeley data (orange): band, subject lines, thresholds, No_PNS triangles, mean line (see gui.figures.add_berkeley)."""
+    if "mean" in show and an.get("band") is not None and an["band"]["lo_mTm"].notna().any():
+        b = an["band"].dropna(subset=["lo_mTm"])
+        ax.fill_between(b["tau_us"], b["lo_mTm"], b["hi_mTm"], color=BERK_COL, alpha=0.15, lw=0, zorder=2,
+                        label="Berkeley: 25-75 % of the subjects' lines")
+    if "lines" in show:
+        first = True
+        for _, l in an["lines"].iterrows():
+            if np.isfinite(l["intercept_mTm"]) and np.isfinite(l["slope_mTm_per_us"]) and np.isfinite(l["tau_min_us"]):
+                xs = np.array([l["tau_min_us"], l["tau_max_us"]])
+                ax.plot(xs, l["intercept_mTm"] + l["slope_mTm_per_us"] * xs, color=BERK_COL, lw=0.9, alpha=0.25, zorder=2,
+                        label="Berkeley: subject lines" if first else None)
+                first = False
+    from .berkeley import censored_counts
+    t, c = an["thresholds"], an["censored"]
+    if "points" in show:
+        if len(t):
+            x = t["tau_us"].to_numpy(float) + np.random.default_rng(1).uniform(-6, 6, len(t))
+            ax.scatter(x, t["G50"], s=18, color=BERK_COL, alpha=0.35, lw=0, zorder=4, label="Berkeley: thresholds")
+        cc = censored_counts(c)
+        if len(cc):
+            ax.scatter(cc["tau_us"], cc["g_max"], s=60, marker="^", facecolors="none", edgecolors=BERK_COL, zorder=4,
+                       label="Berkeley: No_PNS (threshold above; number of subjects)")
+            for _, r in cc.iterrows():
+                ax.annotate(str(int(r["n"])), (r["tau_us"], r["g_max"]), xytext=(0, 7), textcoords="offset points",
+                            ha="center", fontsize=8, color=BERK_COL)
+    m = an["mean"]
+    if "mean" in show and len(m) and np.isfinite(m.iloc[0]["intercept_mTm"]):
+        r = m.iloc[0]
+        t_end = float(max(t["tau_us"].max() if len(t) else 0.0, c["tau_us"].max() if len(c) else 0.0)) or x_max
+        _draw_line(ax, r["intercept_mTm"], r["slope_mTm_per_us"], r["tau_min_us"], r["tau_max_us"], t_end, BERK_COL,
+                   3.4, f"Berkeley: mean line ({int(r['n_subjects'])} subjects)", zorder=6)
+        if np.isfinite(r["tau_min_us"]) and r["tau_min_us"] == r["tau_max_us"]:
+            ax.plot([r["tau_min_us"]], [r["intercept_mTm"] + r["slope_mTm_per_us"] * r["tau_min_us"]], "o",
+                    color=BERK_COL, ms=7, zorder=6.2)
+
+
+def _rc_text(R, c):
+    return f"R = {R:.1f} mT/m, c = {c:.0f} µs" if np.isfinite(R) and np.isfinite(c) else "no chronaxie (slope <= 0)"
+
+
+def plot_thresholds_all_axes(thr, censored, lines, out, axes, title="", x_max=600.0,
+                             g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_PER_S, figsize=(11.5, 6.2)):
+    """One subject, every axis on the same plot (one colour per axis): thresholds used (filled circle = G50 of status
+    ok, open circle = middle of the bracket of a separated session), censored sessions (triangle up at the highest
+    gradient tested: threshold above it), straight line through the thresholds (solid over the measured rise times,
+    dashed beyond). Legend: axis, rheobase R and chronaxie c of the line."""
+    fig, ax = plt.subplots(figsize=figsize)
+    _reachable_polygon(ax, x_max, g_max, slew_max)
+    for i, a in enumerate(axes):
+        col = _axis_colour(a, i)
+        t = thr[thr["axis"] == a] if len(thr) else thr
+        l = lines[lines["axis"] == a] if len(lines) else lines
+        if len(l) and np.isfinite(l.iloc[0]["intercept_mTm"]):
+            r = l.iloc[0]
+            lab = f"{a}: {_rc_text(r['rheobase_mTm'], r['chronaxie_us'])}"
+            _draw_line(ax, r["intercept_mTm"], r["slope_mTm_per_us"], r["tau_min_us"], r["tau_max_us"], x_max, col,
+                       2.2, lab)
+        else:
+            ax.plot([], [], color=col, lw=2.2, label=f"{a}: no line (< 2 rise times with a threshold)")
+        if len(t):
+            sep = (t["threshold_source"] == "bracket_midpoint").to_numpy()
+            ax.scatter(t["tau_us"][~sep], t["G50"][~sep], s=46, color=col, zorder=5, edgecolor="white", lw=0.6)
+            ax.scatter(t["tau_us"][sep], t["G50"][sep], s=46, facecolor="white", edgecolor=col, lw=1.8, zorder=5)
+        c = censored[(censored["axis"] == a) & (censored["status"] == "no_stimulation")] if len(censored) else censored
+        if len(c):
+            dx = (i - (len(axes) - 1) / 2) * 5.0      # small shift per axis so equal censored values stay visible
+            ax.scatter(c["tau_us"] + dx, c["g_max"], marker="^", s=60, facecolor="white", edgecolor=col, lw=1.6, zorder=5)
+    h = [plt.Line2D([], [], marker="o", ls="", color="#6b7280", label="threshold: G50 (status ok)"),
+         plt.Line2D([], [], marker="o", ls="", mfc="white", mec="#6b7280", mew=1.8,
+                    label="threshold: middle of bracket (separated)"),
+         plt.Line2D([], [], marker="^", ls="", mfc="white", mec="#6b7280", mew=1.6,
+                    label="no stimulation: threshold > this value"),
+         plt.Line2D([], [], color="#6b7280", lw=1.3, ls=(0, (4, 3)), label="line extended (display only)")]
+    leg1 = ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=9, title="axis: line G50 = R(1 + τ/c)",
+                     title_fontsize=9, alignment="left")
+    ax.add_artist(leg1)
+    leg2 = ax.legend(handles=h, loc="lower left", bbox_to_anchor=(1.01, 0.0), fontsize=8.5)
+    ax.set_xlim(0, x_max); ax.set_ylim(0, g_max * 1.05)
+    ax.set_xlabel("rise time τ (µs)"); ax.set_ylabel("gradient amplitude (mT/m)")
+    if title:
+        ax.set_title(title, loc="left", fontsize=11)
+    fig.tight_layout(); fig.savefig(out, bbox_inches="tight", bbox_extra_artists=[leg1, leg2]); plt.close(fig)
+
+
+def plot_mean_lines_all_axes(mean, out, axes, title="", x_max=600.0, g_max=MAX_GRADIENT_MT_PER_M,
+                             slew_max=MAX_SLEW_T_PER_M_PER_S, figsize=(11.5, 6.2)):
+    """Mean threshold line of the subjects on every axis (one colour per axis): solid where every subject's line was
+    measured, dashed beyond. Axes without a mean line (< 2 subject lines) are listed in the legend."""
+    fig, ax = plt.subplots(figsize=figsize)
+    _reachable_polygon(ax, x_max, g_max, slew_max)
+    for i, a in enumerate(axes):
+        col = _axis_colour(a, i)
+        m = mean[mean["axis"] == a] if len(mean) else mean
+        if len(m) and np.isfinite(m.iloc[0]["intercept_mTm"]):
+            r = m.iloc[0]
+            lab = f"{a}: {_rc_text(r['rheobase_mTm'], r['chronaxie_us'])} (n = {int(r['n_subjects'])})"
+            _draw_line(ax, r["intercept_mTm"], r["slope_mTm_per_us"], r["tau_min_us"], r["tau_max_us"], x_max, col,
+                       2.6, lab)
+        else:
+            n = int(m.iloc[0]["n_subjects"]) if len(m) else 0
+            ax.plot([], [], color=col, lw=2.6, alpha=0.3, label=f"{a}: no mean (only {n} subject line)")
+    leg1 = ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=9,
+                     title="axis: mean line G50 = R(1 + τ/c)", title_fontsize=9, alignment="left")
+    ax.add_artist(leg1)
+    h = [plt.Line2D([], [], color="#6b7280", lw=2.6, label="rise times measured in every subject"),
+         plt.Line2D([], [], color="#6b7280", lw=1.5, ls=(0, (4, 3)), label="line extended (display only)")]
+    leg2 = ax.legend(handles=h, loc="lower left", bbox_to_anchor=(1.01, 0.0), fontsize=8.5)
+    ax.set_xlim(0, x_max); ax.set_ylim(0, g_max * 1.05)
+    ax.set_xlabel("rise time τ (µs)"); ax.set_ylabel("gradient amplitude (mT/m)")
+    if title:
+        ax.set_title(title, loc="left", fontsize=11)
+    fig.tight_layout(); fig.savefig(out, bbox_inches="tight", bbox_extra_artists=[leg1, leg2]); plt.close(fig)
+
+
+def plot_threshold_grid(pulses, thr, censored, lines, out, axes, mean=None, title="", x_max=600.0, ncols=4,
+                        g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_PER_S, figsize=(15.0, 6.6),
+                        pulse_alpha=0.3, seed=0):
+    """One panel per axis, all on one figure. Every pulse is drawn, transparent (red = stimulated, green = not;
+    small horizontal jitter so equal pulses stay visible), over the thresholds used (circle: G50 of a session ok,
+    open circle: middle of the bracket of a separated session), the censored sessions (triangle at the highest gradient
+    tested) and the straight line through the thresholds (solid over the measured rise times, dashed beyond).
+    Without `mean`: one subject (blue line). With `mean` (`mean_lines.mean_lines` table): every subject (one colour and
+    one marker shape per subject, thin dotted lines) and the mean line of the subjects (black)."""
+    rng = np.random.default_rng(seed)
+    n = len(axes)
+    nrows = int(np.ceil((n + 1) / ncols))                    # + 1 cell for the legend
+    fig, axs = plt.subplots(nrows, ncols, figsize=figsize, sharex=True, sharey=True, squeeze=False)
+    subs = sorted(set(pulses["subject"]) | set(lines["subject"])) if len(pulses) or len(lines) else []
+    cmap = plt.get_cmap("tab10")
+    sub_col = {s_: (LINE if mean is None else cmap(i % 10)) for i, s_ in enumerate(subs)}
+    sub_mark = {s_: "osD^v<>p"[i % 8] for i, s_ in enumerate(subs)}
+    for k, a in enumerate(axes):
+        ax = axs[k // ncols][k % ncols]
         _reachable_polygon(ax, x_max, g_max, slew_max)
-        for who, col, cur, lw in ((f"reference {ref}", LINE, d["reference"], 1.8), (f"target {tgt}", INK, d["target"], 1.0)):
-            if cur["line"] is not None:
-                ext = extend_line(cur["line"], x_max)
-                ax.plot(ext["tau_us"], ext["mTm"], color=col, lw=lw, alpha=0.35, zorder=2)
-                ax.plot(cur["line"]["tau_us"], cur["line"]["mTm"], color=col, lw=lw, zorder=2, label=f"{who}: straight line")
-            bm = cur["bracket_midpoint"]
-            ax.scatter(cur["tau_us"][~bm], cur["mTm"][~bm], s=55, color=col, zorder=4, label=f"{who} measured")
-            if bm.any():
-                ax.scatter(cur["tau_us"][bm], cur["mTm"][bm], s=55, facecolors="white", edgecolors=col, linewidths=1.6,
-                           zorder=4, label=f"{who} (separated: bracket midpoint)")
-        for r in d["rules"]:
-            if r["line"] is not None:
-                ext = extend_line(r["line"], x_max)
-                ax.plot(ext["tau_us"], ext["mTm"], ls="--", color=r["color"], lw=1.6, alpha=0.35, zorder=3)
-                ax.plot(r["line"]["tau_us"], r["line"]["mTm"], ls="--", color=r["color"], lw=1.6, zorder=3)
-            ax.plot(r["tau_us"], r["mTm"], ls="none", marker="D", ms=6, color=r["color"], zorder=3,
-                    label=rule_legend(r))
-        ax.set_title(d["axis"]); ax.set_xlim(0, x_max); ax.set_ylim(0, y_max)
-        ax.set_xlabel("rise time (µs)")
-        ax.legend(loc="upper left", bbox_to_anchor=(0, -0.13), fontsize=7.5, borderaxespad=0)
-    axes[0][0].set_ylabel("threshold (mT/m)")
-    fig.suptitle(f"Combined axes of {tgt} predicted from the reference {ref} "
-                 "(pale part of a line = outside the measured rise times)", fontsize=11)
-    fig.tight_layout(); fig.subplots_adjust(bottom=0.36); fig.savefig(out); plt.close(fig)
-
-
-def plot_scaling_errors(result, out):
-    """Mean prediction error (%) of each rule, one bar per combined axis (bootstrap interval as error bar if computed)."""
-    from .scaling import RULES
-    s = result["summary"]
-    order = s[s["combined_axis"] == "all"].sort_values("rank")["rule"].tolist() if len(s) else []
-    groups = list(dict.fromkeys(s["combined_axis"])) if len(s) else []
-    fig, ax = plt.subplots(figsize=(10, 1.6 + 0.6 * max(len(order), 1)))
-    h = 0.8 / max(len(groups), 1)
-    cols = ["#1f77b4", "#ff7f0e", "#2ca02c", "#9467bd", "#8c564b"]
-    for k, g in enumerate(groups):
-        d = s[s["combined_axis"] == g].set_index("rule").reindex(order)
-        y = np.arange(len(order)) + (k - (len(groups) - 1) / 2) * h
-        xerr = None
-        if "mean_error_hi" in d.columns and d["mean_error_hi"].notna().any():
-            xerr = np.vstack([d["mean_error_pct"] - d["mean_error_lo"], d["mean_error_hi"] - d["mean_error_pct"]])
-        ax.barh(y, d["mean_error_pct"], height=h, xerr=xerr, capsize=2,
-                color=INK if g == "all" else cols[k % len(cols)], label="all combined axes" if g == "all" else g)
-    ax.set_yticks(np.arange(len(order)), [RULES[r] for r in order]); ax.invert_yaxis()
-    ax.set_xlabel("prediction error (%)")
-    fig.suptitle("Mean prediction error of each rule (smaller is better)", x=0.02, ha="left", fontsize=11)
-    ax.legend(fontsize=8, loc="upper left", bbox_to_anchor=(1.01, 1), borderaxespad=0)
-    fig.tight_layout(); fig.savefig(out); plt.close(fig)
-
-
-def plot_scaling_factors(result, out):
-    """Scale factor of each single axis per (reference, target) pair, with its bootstrap interval if computed."""
-    from .scaling import pair_label
-    f = result["factors"]
-    f = f[f["status"] == "ok"] if len(f) else f
-    pairs = list(dict.fromkeys(pair_label(r, t) for r, t in zip(f["reference"], f["target"])))
-    fig, ax = plt.subplots(figsize=(7.5, 1.4 + 0.7 * max(len(pairs), 1)))
-    off = {"X": -0.2, "Y": 0.0, "Z": 0.2}
-    col = {"X": "#2e7d32", "Y": "#8d6e63", "Z": "#546e7a"}
-    for a, d in f.groupby("axis"):
-        y = np.array([pairs.index(pair_label(r, t)) for r, t in zip(d["reference"], d["target"])]) + off.get(a, 0)
-        xerr = None
-        if "factor_hi" in d.columns and d["factor_hi"].notna().any():
-            xerr = np.vstack([d["scale_factor"] - d["factor_lo"], d["factor_hi"] - d["scale_factor"]])
-        ax.errorbar(d["scale_factor"], y, xerr=xerr, fmt="o", ms=8, capsize=3, color=col.get(a, INK), label=f"axis {a}")
-    ax.axvline(1.0, color="#9ca3af", ls=":")
-    ax.set_yticks(range(len(pairs)), pairs); ax.invert_yaxis()
-    ax.set_xlabel("scale factor (target / reference)")
-    ax.set_title("Scale factor of each single axis (1 = same threshold)", loc="left")
-    ax.legend(fontsize=8)
-    fig.tight_layout(); fig.savefig(out); plt.close(fig)
+        d = pulses[pulses["axis"] == a] if len(pulses) else pulses
+        for s_, ds in (d.groupby("subject") if len(d) else []):
+            m = sub_mark[s_] if mean is not None else "o"
+            x = ds["tau_us"].to_numpy(float) + rng.uniform(-7, 7, len(ds))
+            yes = ds["stimulated"].to_numpy() == 1
+            ax.scatter(x[yes], ds["gradient_mTm"][yes], s=13, marker=m, color=STIM, alpha=pulse_alpha, lw=0, zorder=2)
+            ax.scatter(x[~yes], ds["gradient_mTm"][~yes], s=13, marker=m, color=NOSTIM, alpha=pulse_alpha, lw=0, zorder=2)
+        head = a
+        for s_ in subs:
+            col = sub_col[s_]
+            mk = sub_mark[s_] if mean is not None else "o"
+            l = lines[(lines["axis"] == a) & (lines["subject"] == s_)] if len(lines) else lines
+            if len(l) and np.isfinite(l.iloc[0]["intercept_mTm"]):
+                r = l.iloc[0]
+                if mean is None:
+                    _draw_line(ax, r["intercept_mTm"], r["slope_mTm_per_us"], r["tau_min_us"], r["tau_max_us"], x_max,
+                               col, 2.0, None)
+                    head = f"{a}:  {_rc_text(r['rheobase_mTm'], r['chronaxie_us'])}"
+                else:
+                    xx = np.array([0.0, x_max])
+                    ax.plot(xx, r["intercept_mTm"] + r["slope_mTm_per_us"] * xx, color=col, lw=1.3, ls=":", zorder=3)
+            elif mean is None:
+                head = f"{a}:  no line (< 2 rise times with a threshold)"
+            t = thr[(thr["axis"] == a) & (thr["subject"] == s_)] if len(thr) else thr
+            if len(t):
+                sep = (t["threshold_source"] == "bracket_midpoint").to_numpy()
+                ax.scatter(t["tau_us"][~sep], t["G50"][~sep], s=42, marker=mk, color=col, edgecolor="white", lw=0.7, zorder=5)
+                ax.scatter(t["tau_us"][sep], t["G50"][sep], s=42, marker=mk, facecolor="white", edgecolor=col, lw=1.7, zorder=5)
+            c = censored[(censored["axis"] == a) & (censored["subject"] == s_) & (censored["status"] == "no_stimulation")] \
+                if len(censored) else censored
+            if len(c):
+                ax.scatter(c["tau_us"], c["g_max"], marker="^", s=55, facecolor="white", edgecolor=col, lw=1.6, zorder=5)
+        if mean is not None:
+            mr = mean[mean["axis"] == a]
+            if len(mr) and np.isfinite(mr.iloc[0]["intercept_mTm"]):
+                r = mr.iloc[0]
+                _draw_line(ax, r["intercept_mTm"], r["slope_mTm_per_us"], r["tau_min_us"], r["tau_max_us"], x_max,
+                           MEAN_COL, 2.6, None, zorder=6)
+                head = f"{a}:  mean {_rc_text(r['rheobase_mTm'], r['chronaxie_us'])}"
+            else:
+                nl = int(mr.iloc[0]["n_subjects"]) if len(mr) else 0
+                head = f"{a}:  no mean (only {nl} subject line)"
+        ax.set_title(head, loc="left", fontsize=9.5)
+        ax.set_xlim(0, x_max); ax.set_ylim(0, g_max * 1.05)
+    for k in range(n, nrows * ncols):
+        axs[k // ncols][k % ncols].axis("off")
+    for r_ in range(nrows):
+        axs[r_][0].set_ylabel("gradient (mT/m)")
+    for c_ in range(ncols):
+        axs[nrows - 1][c_].set_xlabel("rise time τ (µs)")
+        if (nrows - 1) * ncols + c_ >= n and nrows > 1:          # empty last-row cell: label the panel above
+            axs[nrows - 2][c_].xaxis.set_tick_params(labelbottom=True)
+            axs[nrows - 2][c_].set_xlabel("rise time τ (µs)")
+    grey = "#6b7280"
+    h = [plt.Line2D([], [], marker="o", ls="", color=STIM, alpha=0.5, label="pulse: stimulated"),
+         plt.Line2D([], [], marker="o", ls="", color=NOSTIM, alpha=0.5, label="pulse: not stimulated")]
+    if mean is None:
+        h += [plt.Line2D([], [], marker="o", ls="", color=LINE, label="threshold: G50 (status ok)"),
+              plt.Line2D([], [], marker="o", ls="", mfc="white", mec=LINE, mew=1.7, label="threshold: middle of bracket (separated)"),
+              plt.Line2D([], [], marker="^", ls="", mfc="white", mec=LINE, mew=1.6, label="no stimulation: threshold > this value"),
+              plt.Line2D([], [], color=LINE, lw=2.0, label="line G50 = R(1 + τ/c)"),
+              plt.Line2D([], [], color=LINE, lw=1.2, ls=(0, (4, 3)), label="line extended (display only)")]
+    else:
+        for s_ in subs:
+            h.append(plt.Line2D([], [], marker=sub_mark[s_], ls=":", color=sub_col[s_], label=f"{s_}: thresholds, line"))
+        h += [plt.Line2D([], [], marker="o", ls="", mfc="white", mec=grey, mew=1.7, label="open: middle of bracket (separated)"),
+              plt.Line2D([], [], marker="^", ls="", mfc="white", mec=grey, mew=1.6, label="no stimulation: threshold > this value"),
+              plt.Line2D([], [], color=MEAN_COL, lw=2.6, label="mean line (rise times of every subject)"),
+              plt.Line2D([], [], color=MEAN_COL, lw=1.4, ls=(0, (4, 3)), label="mean line extended (display only)")]
+    h.append(plt.matplotlib.patches.Patch(color=REACH, label="reachable (hardware limit)"))
+    lax = axs[nrows - 1][ncols - 1]
+    lax.legend(handles=h, loc="center left", fontsize=8.5, frameon=False)
+    if title:
+        fig.suptitle(title, x=0.01, ha="left", fontsize=12)
+    fig.tight_layout(); fig.savefig(out, bbox_inches="tight"); plt.close(fig)

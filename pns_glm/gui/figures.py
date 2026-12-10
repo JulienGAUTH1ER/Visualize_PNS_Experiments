@@ -55,7 +55,7 @@ def line_figure(df, curve, params, sessions, hw, axis, show=("pulses", "jitter",
                 status="ok", flags=None) -> go.Figure:
     """Strength-duration plot G50(tau) of one axis, pulses overlaid."""
     fig = go.Figure()
-    x_max = max(1000.0, float(df["tau_us"].max()) + 100) if len(df) else 1000.0
+    x_max = max(600.0, float(df["tau_us"].max()) + 150) if len(df) else 600.0   # measured range + margin
     _reach(fig, x_max, hw["g_max"], hw["slew_max"])
     tau_us = curve["tau_ms"].to_numpy() * 1000
     if curve["g50"].notna().any():
@@ -97,11 +97,160 @@ def line_figure(df, curve, params, sessions, hw, axis, show=("pulses", "jitter",
     return fig
 
 
+MEAN_COL = "#111827"
+SIM_COLOURS = ["#7c3aed", "#db2777", "#0d9488", "#b45309"]
+
+
+SIM_MEAN_COL = "#374151"
+
+
+def add_simulation_mean(fig, d) -> go.Figure:
+    """Mean over the body models of their lowest simulated thresholds (dark grey, dash-dot, thick)."""
+    if d is not None and len(d):
+        fig.add_trace(go.Scatter(x=d["tau_us"], y=d["G_mean_mTm"], mode="lines",
+                                 name=f"simulation mean of {int(d['n_models'].iloc[0])} models ({d['models'].iloc[0]})",
+                                 line=dict(color=SIM_MEAN_COL, width=4, dash="dashdot"),
+                                 hovertemplate="simulation mean<br>%{x:.0f} µs: %{y:.1f} mT/m<extra></extra>"))
+    return fig
+
+
+SCALED_COL = "#15803d"
+
+
+def add_scaled_simulation(fig, d, label: str, dash: str = "dot") -> go.Figure:
+    """alpha x simulated lowest threshold (green, dotted, thick): prediction of the measured thresholds."""
+    if d is not None and len(d):
+        fig.add_trace(go.Scatter(x=d["tau_us"], y=d["G_pred_mTm"], mode="lines", name=label,
+                                 line=dict(color=SCALED_COL, width=4, dash=dash),
+                                 hovertemplate="α × simulation<br>%{x:.0f} µs: %{y:.1f} mT/m<extra></extra>"))
+    return fig
+
+
+def add_simulations(fig, sim_min: dict, all_models=None) -> go.Figure:
+    """Lowest simulated threshold of each body model (one colour per model, dash-dot), over its simulated rise times."""
+    order = list(all_models or sim_min)
+    for m, d in sim_min.items():
+        col = SIM_COLOURS[order.index(m) % len(SIM_COLOURS)] if m in order else SIM_COLOURS[0]
+        if d is None or d.empty:
+            continue
+        fig.add_trace(go.Scatter(x=d["tau_us"], y=d["G_min_mTm"], mode="lines", name=f"simulation {m}: lowest threshold",
+                                 line=dict(color=col, width=3, dash="dashdot"), customdata=d["lowest_name"],
+                                 hovertemplate=f"{m}<br>%{{x:.0f}} µs: %{{y:.1f}} mT/m<br>%{{customdata}}<extra></extra>"))
+    return fig
+
+
+BERK_COL = "#ea580c"
+
+
+def add_berkeley(fig, an: dict, show, x_max: float, jitter: bool = True) -> go.Figure:
+    """Berkeley data on a strength-duration figure (orange). show: 'points' = thresholds (semi-transparent circles)
+    and No_PNS (open triangles at the highest gradient reachable); 'lines' = each subject's threshold line over its
+    measured rise times (thin, transparent); 'mean' = mean line (thick, solid over the common measured range, dashed
+    elsewhere) and 25-75 % band of the subjects' lines."""
+    from ..berkeley import censored_counts
+    from ..mean_lines import mean_line_values
+    show = set(show or ())
+    thr, cen, lines = an["thresholds"], an["censored"], an["lines"]
+    t_end = float(max(thr["tau_us"].max() if len(thr) else 0.0, cen["tau_us"].max() if len(cen) else 0.0)) or x_max
+
+    def hover(d):
+        return np.stack([d["subject"], d["sex"].fillna(""), d["age_years"].round(0), d["location"].fillna("")], axis=-1)
+    if "mean" in show and an.get("band") is not None and an["band"]["lo_mTm"].notna().any():
+        b = an["band"].dropna(subset=["lo_mTm"])
+        fig.add_trace(go.Scatter(x=b["tau_us"], y=b["hi_mTm"], mode="lines", line=dict(width=0), hoverinfo="skip",
+                                 legendgroup="berk_band", showlegend=False))
+        fig.add_trace(go.Scatter(x=b["tau_us"], y=b["lo_mTm"], mode="lines", line=dict(width=0), fill="tonexty",
+                                 fillcolor="rgba(234,88,12,0.15)", legendgroup="berk_band",
+                                 name="Berkeley: 25-75 % of the subjects' lines", hoverinfo="skip"))
+    if "lines" in show:
+        first = True
+        for _, l in lines.iterrows():
+            if np.isfinite(l["intercept_mTm"]) and np.isfinite(l["slope_mTm_per_us"]) and np.isfinite(l["tau_min_us"]):
+                xs = np.array([l["tau_min_us"], l["tau_max_us"]])
+                fig.add_trace(go.Scatter(x=xs, y=l["intercept_mTm"] + l["slope_mTm_per_us"] * xs, mode="lines",
+                                         legendgroup="berk_lines", showlegend=first, name="Berkeley: subject lines",
+                                         line=dict(color=BERK_COL, width=1), opacity=0.25,
+                                         hovertemplate=f"{l['subject']}<br>%{{x:.0f}} µs: %{{y:.1f}} mT/m<extra></extra>"))
+                first = False
+    if "points" in show:
+        if len(thr):
+            x = thr["tau_us"].to_numpy(float)
+            if jitter:                                     # small horizontal jitter (seeded), as for our pulses
+                x = x + np.random.default_rng(1).uniform(-6, 6, len(x))
+            fig.add_trace(go.Scatter(x=x, y=thr["G50"], mode="markers", name="Berkeley: thresholds",
+                                     marker=dict(symbol="circle", size=6, color=BERK_COL, opacity=0.35,
+                                                 line=dict(width=0)), customdata=hover(thr),
+                                     hovertemplate="%{customdata[0]} (%{customdata[1]}, %{customdata[2]} y)<br>"
+                                                   "%{x:.0f} µs: %{y:.0f} mT/m<br>%{customdata[3]}<extra></extra>"))
+        cc = censored_counts(cen)
+        if len(cc):                                         # one triangle per rise time, with the number of No_PNS
+            fig.add_trace(go.Scatter(x=cc["tau_us"], y=cc["g_max"], mode="markers+text", text=cc["n"].astype(str),
+                                     textposition="top center", textfont=dict(color=BERK_COL, size=11),
+                                     name="Berkeley: No_PNS (threshold above; number of subjects)",
+                                     marker=dict(symbol="triangle-up-open", size=11, color=BERK_COL),
+                                     customdata=cc["subjects"],
+                                     hovertemplate="No_PNS up to %{y:.0f} mT/m at %{x:.0f} µs<br>%{text} subject(s): "
+                                                   "%{customdata}<extra></extra>"))
+    m = an["mean"]
+    if "mean" in show and len(m) and np.isfinite(m.iloc[0]["intercept_mTm"]):
+        r = m.iloc[0]
+        x = np.array([0.0, t_end])                          # dashed part: up to the longest Berkeley rise time only
+        fig.add_trace(go.Scatter(x=x, y=mean_line_values(r, x), mode="lines", legendgroup="berk_mean",
+                                 showlegend=False, line=dict(color=BERK_COL, width=2.5, dash="dash"), hoverinfo="skip"))
+        xs = np.array([r["tau_min_us"], r["tau_max_us"]]) if np.isfinite(r["tau_min_us"]) else x
+        fig.add_trace(go.Scatter(x=xs, y=mean_line_values(r, xs), mode="lines+markers" if xs[0] == xs[-1] else "lines",
+                                 legendgroup="berk_mean", name=f"Berkeley: mean line ({int(r['n_subjects'])} subjects)",
+                                 line=dict(color=BERK_COL, width=5), marker=dict(size=9, color=BERK_COL),
+                                 hovertemplate="Berkeley mean<br>%{x:.0f} µs: %{y:.1f} mT/m<extra></extra>"))
+    return fig
+
+
+def add_mean_threshold_lines(fig, analysis: dict, x_max: float) -> go.Figure:
+    """Overlay on a strength-duration figure: each subject's straight line through its session thresholds (thin,
+    dotted, colour per subject, with the thresholds used) and the MEAN line of the subjects (thick, solid where every
+    line was measured, dashed elsewhere). `analysis` = `mean_lines.mean_threshold_analysis` of one axis."""
+    from ..mean_lines import mean_line_values
+    lines, thr = analysis["lines"], analysis["thresholds"]
+    subs = list(lines["subject"]) if len(lines) else []
+    colour = {s: PALETTE[i % len(PALETTE)] for i, s in enumerate(subs)}
+    x = np.array([0.0, float(x_max)])
+    for _, l in lines.iterrows():
+        s = l["subject"]
+        t = thr[thr["subject"] == s]
+        if len(t):
+            fig.add_trace(go.Scatter(x=t["tau_us"], y=t["G50"], mode="markers", legendgroup=f"thr_{s}",
+                                     name=f"{s}: thresholds used", showlegend=False,
+                                     marker=dict(symbol="diamond", size=8, color=colour[s]),
+                                     customdata=t["threshold_source"],
+                                     hovertemplate=f"{s}<br>%{{x:.0f}} µs: %{{y:.1f}} mT/m (%{{customdata}})<extra></extra>"))
+        if np.isfinite(l["intercept_mTm"]) and np.isfinite(l["slope_mTm_per_us"]):
+            fig.add_trace(go.Scatter(x=x, y=l["intercept_mTm"] + l["slope_mTm_per_us"] * x, mode="lines",
+                                     legendgroup=f"thr_{s}", name=f"{s}: threshold line",
+                                     line=dict(color=colour[s], width=1.5, dash="dot"),
+                                     hovertemplate=f"{s}<br>%{{x:.0f}} µs: %{{y:.1f}} mT/m<extra></extra>"))
+    m = analysis["mean"]
+    if len(m) and np.isfinite(m.iloc[0]["intercept_mTm"]):
+        r = m.iloc[0]
+        fig.add_trace(go.Scatter(x=x, y=mean_line_values(r, x), mode="lines", legendgroup="mean",
+                                 name="mean line (extended)", showlegend=False,
+                                 line=dict(color=MEAN_COL, width=2.5, dash="dash"), hoverinfo="skip"))
+        if np.isfinite(r["tau_min_us"]):
+            xs = np.array([r["tau_min_us"], r["tau_max_us"]])
+            fig.add_trace(go.Scatter(x=xs, y=mean_line_values(r, xs), mode="lines", legendgroup="mean",
+                                     name=f"mean threshold line ({int(r['n_subjects'])} subjects)",
+                                     line=dict(color=MEAN_COL, width=4),
+                                     hovertemplate="mean<br>%{x:.0f} µs: %{y:.1f} mT/m<extra></extra>"))
+        else:
+            fig.data[-1].showlegend = True
+            fig.data[-1].name = f"mean threshold line ({int(r['n_subjects'])} subjects, no common rise-time range)"
+    return fig
+
+
 def subject_lines_figure(df, sub_curves, hw, axis, methods=("mixed", "separate"), highlight=None,
                          show=("pulses", "jitter")) -> go.Figure:
     """Threshold line of each subject (one colour per subject): solid = mixed model, dashed = separate fit."""
     fig = go.Figure()
-    x_max = max(1000.0, float(df["tau_us"].max()) + 100) if len(df) else 1000.0
+    x_max = max(600.0, float(df["tau_us"].max()) + 150) if len(df) else 600.0   # measured range + margin
     _reach(fig, x_max, hw["g_max"], hw["slew_max"])
     subs = sorted(df["subject"].unique()) if len(df) else []
     colour = {s: PALETTE[i % len(PALETTE)] for i, s in enumerate(subs)}
@@ -170,122 +319,4 @@ def subject_curves_figure(d_subject, sessions, hw, title="") -> go.Figure:
         fig.update_yaxes(title_text="P(stimulation)", row=r_, col=1)
     fig.update_layout(template="plotly_white", height=330 * rows + 90, margin=dict(l=60, r=20, t=90, b=50),
                       title=dict(text=title, x=0.01))
-    return fig
-
-
-# ----------------------------------------------------------------------------------------------
-# Axis scaling between subjects
-# ----------------------------------------------------------------------------------------------
-REF_COL, TGT_COL = "#1565c0", "#111827"
-
-
-def scaling_pair_figure(result, pair, rules, hw) -> go.Figure:
-    """One panel per combined axis for one (reference, target) pair: measured points of both subjects with their
-    least-squares straight lines (points are never joined), and the prediction of each selected rule (dashed line =
-    factor x reference line, diamonds = predicted points; factor and error in the legend)."""
-    from ..scaling import extend_line, pair_plot_data, rule_legend
-    data = pair_plot_data(result, pair, rules) if pair else []
-    if not data:
-        return message_figure("No (reference, target) pair to draw.")
-    ref, tgt = pair
-    n = len(data)
-    fig = make_subplots(rows=1, cols=n, subplot_titles=[d["axis"] for d in data], shared_yaxes=True,
-                        horizontal_spacing=0.04)
-    xs = [v for d in data for v in list(d["reference"]["tau_us"]) + list(d["target"]["tau_us"])]
-    x_max = max(xs + [500.0]) * 1.15
-    ys = [v for d in data for v in list(d["reference"]["mTm"]) + list(d["target"]["mTm"])
-          + [y for r in d["rules"] for y in r["mTm"]]]
-    y_max = min(max(ys + [50.0]) * 1.15, hw["g_max"] * 1.05)
-    t = np.linspace(0, x_max, 200)
-    reach = [max_gradient_for_tau(v, hw["g_max"], hw["slew_max"]) for v in t]
-    seen = set()
-    for c, d in enumerate(data, start=1):
-        first = c == 1
-        fig.add_trace(go.Scatter(x=t, y=reach, mode="lines", line=dict(width=0), fill="tozeroy", fillcolor=REACH,
-                                 name="reachable (hardware limit)", showlegend=first, hoverinfo="skip"), row=1, col=c)
-        for who, col, cur, lw in (("reference " + ref, REF_COL, d["reference"], 2), ("target " + tgt, TGT_COL, d["target"], 1)):
-            if cur["line"] is not None:
-                ext = extend_line(cur["line"], x_max)
-                fig.add_trace(go.Scatter(x=ext["tau_us"], y=ext["mTm"], mode="lines", opacity=0.35, showlegend=False,
-                                         line=dict(color=col, width=lw), hoverinfo="skip"), row=1, col=c)
-                fig.add_trace(go.Scatter(x=cur["line"]["tau_us"], y=cur["line"]["mTm"], mode="lines",
-                                         line=dict(color=col, width=lw), name=f"{who}: straight line", showlegend=first,
-                                         hoverinfo="skip"), row=1, col=c)
-            sym = ["circle-open" if b else "circle" for b in cur["bracket_midpoint"]]
-            fig.add_trace(go.Scatter(x=cur["tau_us"], y=cur["mTm"], mode="markers",
-                                     line=dict(color=col, width=2), marker=dict(color=col, size=10, symbol=sym),
-                                     name=f"{who} measured", showlegend=first,
-                                     hovertemplate=f"{who}<br>%{{x:.0f}} µs: %{{y:.1f}} mT/m<extra></extra>"), row=1, col=c)
-        for r in d["rules"]:
-            if r["line"] is not None:
-                ext = extend_line(r["line"], x_max)
-                fig.add_trace(go.Scatter(x=ext["tau_us"], y=ext["mTm"], mode="lines", opacity=0.35, showlegend=False,
-                                         line=dict(color=r["color"], dash="dash", width=2), legendgroup=r["rule"],
-                                         hoverinfo="skip"), row=1, col=c)
-                fig.add_trace(go.Scatter(x=r["line"]["tau_us"], y=r["line"]["mTm"], mode="lines", showlegend=False,
-                                         line=dict(color=r["color"], dash="dash", width=2), legendgroup=r["rule"],
-                                         hoverinfo="skip"), row=1, col=c)
-            fig.add_trace(go.Scatter(x=r["tau_us"], y=r["mTm"], mode="markers",
-                                     marker=dict(color=r["color"], size=9, symbol="diamond"),
-                                     name=f"{d['axis']}: {rule_legend(r)}", legendgroup=r["rule"],
-                                     hovertemplate=f"{r['label']}<br>%{{x:.0f}} µs: %{{y:.1f}} mT/m<extra></extra>"),
-                          row=1, col=c)
-            seen.add(r["rule"])
-        fig.update_xaxes(title_text="rise time (µs)", range=[0, x_max], row=1, col=c)
-    fig.update_yaxes(title_text="threshold (mT/m)", range=[0, y_max], row=1, col=1)
-    fig.update_layout(**{**BASE, "legend": dict(orientation="h", y=-0.25, font=dict(size=11))}, height=520,
-                      title=dict(text=f"Prediction of the combined axes of {tgt} from the reference {ref} "
-                                      "<br><sup>lines = least-squares straight lines (pale = outside the measured rise times); open circle = midpoint of a separated session</sup>", x=0.01, font=dict(size=14)))
-    return fig
-
-
-def scaling_error_figure(result) -> go.Figure:
-    """Mean prediction error (%) of each rule over the (reference, target) pairs, one bar per combined axis;
-    bootstrap interval as error bar when it was computed."""
-    from ..scaling import RULES
-    s = result["summary"]
-    if s is None or s.empty:
-        return message_figure("No prediction error to show.")
-    order = s[s["combined_axis"] == "all"].sort_values("rank")["rule"].tolist()
-    fig = go.Figure()
-    for k, (t, d) in enumerate(s.groupby("combined_axis", sort=False)):
-        d = d.set_index("rule").reindex(order).dropna(subset=["mean_error_pct"])
-        err = None
-        if "mean_error_hi" in d.columns and d["mean_error_hi"].notna().any():
-            err = dict(type="data", symmetric=False, array=(d["mean_error_hi"] - d["mean_error_pct"]).to_numpy(),
-                       arrayminus=(d["mean_error_pct"] - d["mean_error_lo"]).to_numpy())
-        fig.add_trace(go.Bar(y=[RULES[r] for r in d.index], x=d["mean_error_pct"], orientation="h",
-                             name="all combined axes" if t == "all" else t, error_x=err,
-                             marker_color="#111827" if t == "all" else PALETTE[k % len(PALETTE)],
-                             hovertemplate="%{y}<br>" + t + ": %{x:.1f}% error<extra></extra>"))
-    fig.update_layout(**BASE, barmode="group", height=120 + 38 * len(order),
-                      title=dict(text="Mean prediction error of each rule (smaller is better)", x=0.01, font=dict(size=14)))
-    fig.update_xaxes(title_text="prediction error (%)", rangemode="tozero")
-    fig.update_yaxes(autorange="reversed")
-    return fig
-
-
-def scaling_factor_figure(result) -> go.Figure:
-    """Scale factor of each single axis for each (reference, target) pair, with its bootstrap interval when computed."""
-    from ..scaling import pair_label
-    f = result["factors"]
-    f = f[f["status"] == "ok"] if len(f) else f
-    if f.empty:
-        return message_figure("No single-axis scale factor.")
-    fig = go.Figure()
-    for k, (a, d) in enumerate(f.groupby("axis")):
-        err = None
-        if "factor_hi" in d.columns and d["factor_hi"].notna().any():
-            err = dict(type="data", symmetric=False, array=(d["factor_hi"] - d["scale_factor"]).to_numpy(),
-                       arrayminus=(d["scale_factor"] - d["factor_lo"]).to_numpy())
-        fig.add_trace(go.Scatter(x=d["scale_factor"], y=[pair_label(r, t) for r, t in zip(d["reference"], d["target"])],
-                                 mode="markers", name=f"axis {a}", error_x=err,
-                                 marker=dict(size=12, color={"X": "#2e7d32", "Y": "#8d6e63", "Z": "#546e7a"}.get(a, PALETTE[k])),
-                                 customdata=d["n_rise_times"],
-                                 hovertemplate=f"axis {a}<br>%{{y}}: %{{x:.2f}} (%{{customdata}} rise times)<extra></extra>"))
-    fig.add_vline(x=1.0, line=dict(color="#9ca3af", dash="dot"))
-    fig.update_layout(**BASE, height=160 + 50 * f[["reference", "target"]].drop_duplicates().shape[0],
-                      title=dict(text="Scale factor of each single axis (target / reference; 1 = same threshold)",
-                                 x=0.01, font=dict(size=14)))
-    fig.update_xaxes(title_text="scale factor")
     return fig

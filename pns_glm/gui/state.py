@@ -24,7 +24,6 @@ from ..axes import axis_sort_key, subject_sort_key, target_axes
 from ..lines import axis_lines, subject_lines
 from ..models.api import FitResult, fit_axis
 from ..models.design import ALL_COVARIATES, ModelSpec
-from ..scaling import scaling_analysis, scaling_options, scaling_uncertainty, with_intervals
 from ..subject_curves import fit_all_sessions
 
 
@@ -64,34 +63,14 @@ class Selection:
                     mixed_model=self.mixed, penalty=self.penalty, covariate_values=self.raw_cov)
 
 
-@dataclass(frozen=True)
-class ScaleSel:
-    """What the 'Axis scaling' tab works on. Only `key` decides what is computed; the pair and rules drawn are display only."""
-    subjects: tuple
-    reference: str = "each"
-    targets: tuple = ("X+Y", "X+Z", "Y+Z")
-    statuses: tuple = ("ok", "separated")
-    separated_value: str = "midpoint"
-    interpolate: bool = True
-    pair: tuple = ()                      # (reference, target) drawn in the figure
-    rules: tuple = ("no_scaling", "geometric_mean", "best_axis")
-
-    @property
-    def key(self):
-        return (self.subjects, self.reference, self.targets, self.statuses, self.separated_value, self.interpolate)
-
-    @property
-    def options(self) -> dict:
-        return dict(reference=self.reference, targets=self.targets, statuses=self.statuses,
-                    separated_value=self.separated_value, interpolate=self.interpolate)
-
-
 class Dataset:
     """Pulse table + caches. `pulses` can be injected (tests, synthetic data) instead of a config."""
 
     def __init__(self, cfg=None, pulses: pd.DataFrame | None = None, issues: pd.DataFrame | None = None,
-                 base_spec: ModelSpec | None = None, lines_cfg: dict | None = None, hardware: dict | None = None):
-        self.cfg, self._inject, self._inject_issues = cfg, pulses, issues
+                 base_spec: ModelSpec | None = None, lines_cfg: dict | None = None, hardware: dict | None = None,
+                 simulations: pd.DataFrame | None = None, berkeley: pd.DataFrame | None = None):
+        self.cfg, self._inject, self._inject_issues, self._inject_sim = cfg, pulses, issues, simulations
+        self._inject_berk = berkeley                       # Berkeley session table (berkeley.berkeley_sessions)
         raw = cfg.raw if cfg is not None else {}
         self.base_spec = base_spec or (cfg.model_spec if cfg is not None else ModelSpec())
         lc = lines_cfg if lines_cfg is not None else (raw.get("lines", {}) or {})
@@ -99,7 +78,6 @@ class Dataset:
         self.n_grid, self.n_boot_default = int(lc.get("n_grid", 60)), int(lc.get("n_boot", 200))
         hw = hardware if hardware is not None else (raw.get("hardware", {}) or {})
         self.hw = dict(g_max=float(hw.get("max_gradient_mTm", 200.0)), slew_max=float(hw.get("max_slew_Tm_s", 900.0)))
-        self.scaling_opt = scaling_options(raw)
         self._lock = threading.RLock()
         self.reload()
 
@@ -115,9 +93,137 @@ class Dataset:
                 from ..quality import full_issues
                 res = load_dataset(self.cfg)
                 self.pulses, self.issues = res.pulses, full_issues(res, self.cfg)
+            self.sim = self._load_simulations()
+            self.berk = self._load_berkeley()
             self._fits, self._lines, self._boot, self._sessions, self._subj = {}, {}, {}, {}, {}
             self._sess_all, self._sess_ci = None, None
-            self._scal, self._scalboot = {}, {}
+
+    def _load_simulations(self) -> pd.DataFrame:
+        """Simulated thresholds (CSV written by `import-simulations`); empty table if there is none."""
+        from ..simulations import SIM_COLUMNS, load_simulations, simulation_options
+        if self._inject_sim is not None:
+            return self._inject_sim.copy()
+        if self.cfg is None:
+            return pd.DataFrame(columns=SIM_COLUMNS)
+        from ..config import PROJECT_DIR
+        return load_simulations(simulation_options(self.cfg.raw, PROJECT_DIR)["file"])
+
+    def _load_berkeley(self) -> pd.DataFrame:
+        """Berkeley session table (`berkeley.load_berkeley`); empty if there is no Berkeley file."""
+        from ..berkeley import SESSION_COLUMNS, load_berkeley
+        if self._inject_berk is not None:
+            return self._inject_berk.copy()
+        if self.cfg is None:
+            return pd.DataFrame(columns=SESSION_COLUMNS)
+        from ..config import PROJECT_DIR
+        return load_berkeley(self.cfg.raw, PROJECT_DIR)["sessions"]
+
+    def berkeley_comparison(self, axis: str, subjects, sexes=None, age_range=None) -> dict | None:
+        """Our thresholds (`subjects`) vs Berkeley (sex / age filters) on `axis` (`berkeley_compare`); None if Berkeley
+        has no data on this axis."""
+        from ..berkeley import berkeley_options, select_berkeley_subjects
+        from ..berkeley_compare import compare_with_berkeley
+        if axis not in self.berkeley_axes():
+            return None
+        opt = berkeley_options(self.cfg.raw if self.cfg is not None else {})
+        full = self.ranges()["age"]
+        ar = age_range if age_range and (age_range[0] > full[0] or age_range[1] < full[1]) else None
+        bsub = select_berkeley_subjects(self.berk[self.berk["axis"] == axis], sexes, ar)
+        with self._lock:
+            key = ("berk_cmp", axis, tuple(subjects), bsub)
+            if key not in self._lines:
+                self._lines[key] = compare_with_berkeley(self.sessions(axis), self.berk, [axis], list(subjects), bsub,
+                                                         opt["compare_n_boot"], opt["compare_seed"])
+            return self._lines[key]
+
+    def berkeley_axes(self) -> list:
+        return sorted(self.berk["axis"].unique(), key=axis_sort_key) if len(self.berk) else []
+
+    def berkeley_analysis(self, axis: str, sexes=None, age_range=None):
+        """Berkeley subjects passing the sex / age filters on `axis`: thresholds, censored (No_PNS), subject lines,
+        mean line (`berkeley.berkeley_line_analysis`, project method unchanged) and 25-75 % band. None if Berkeley has
+        no data on this axis."""
+        from ..berkeley import berkeley_line_analysis, line_band, select_berkeley_subjects
+        if axis not in self.berkeley_axes():
+            return None
+        full = self.ranges()["age"]
+        ar = age_range if age_range and (age_range[0] > full[0] or age_range[1] < full[1]) else None
+        subs = select_berkeley_subjects(self.berk[self.berk["axis"] == axis], sexes, ar)
+        r = berkeley_line_analysis(self.berk, [axis], subs)
+        taus = self.berk.loc[self.berk["axis"] == axis, "tau_us"]
+        r["band"] = line_band(r["lines"], np.linspace(taus.min(), taus.max(), 81)) if len(taus) else None
+        r["subjects"], r["axis"] = subs, axis
+        return r
+
+    def simulation_models(self) -> list:
+        return sorted(self.sim["model"].unique()) if len(self.sim) else []
+
+    def simulation_min(self, axis: str, models) -> dict:
+        """{model: lowest simulated threshold on this axis (DataFrame, see simulations.simulation_min)}."""
+        from ..simulations import simulation_min
+        return {m: simulation_min(self.sim, m, axis) for m in (models or [])}
+
+    def simulation_axes(self) -> list:
+        """Axes that are both simulated and measured (never a variant axis such as "X shift_20mm")."""
+        from ..axes import axis_sort_key, axis_variant
+        return sorted({a for a in set(self.sim["axis"]) & set(self.axes()) if not axis_variant(a)},
+                      key=axis_sort_key) if len(self.sim) else []
+
+    SCALE_SOURCES = ("ours", "Berkeley", "both")
+
+    def scale_options(self) -> dict:
+        from ..simulations import simulation_options
+        return simulation_options(self.cfg.raw if self.cfg is not None else {})
+
+    def scale_factor(self, reference: str, axes, subjects, pool: str = "subjects", source: str = "ours",
+                     berk_subjects=None, n_boot: int | None = None) -> dict:
+        """Single factor alpha = measured / simulated (`scale_factor.scale_factor`) on `axes`. Measured thresholds
+        (ok -> G50, separated -> bracket midpoint; Berkeley: its values) of `subjects` (ours) and / or `berk_subjects`
+        (Berkeley; None = all) according to `source` (ours | Berkeley | both); errors on every simulated axis.
+        no_stimulation / No_PNS are left out and counted. Bootstrap (pool subjects): simulations.scale_n_boot."""
+        from ..scale_factor import scale_factor
+        from ..thresholds import session_thresholds
+        if source not in self.SCALE_SOURCES:
+            raise ValueError(f"source must be one of {self.SCALE_SOURCES}")
+        from ..axes import axis_variant
+        opt = self.scale_options()
+        axes = [a for a in axes if not axis_variant(a)]       # variant axes (e.g. "X shift_20mm") never enter alpha
+        thr, cen, subs = [], [], []
+        if source in ("ours", "both"):
+            sa = self.sessions_all()
+            sex = self.pulses.drop_duplicates("subject").set_index("subject")["sex"] if not self.empty else {}
+            t = session_thresholds(sa, ("ok", "separated"), "midpoint").copy()
+            c = sa[sa["status"] == "no_stimulation"].copy()
+            for d in (t, c):
+                d["site"] = "ours"
+                d["sex"] = d["subject"].map(sex)
+            thr.append(t); cen.append(c); subs += list(subjects)
+        if source in ("Berkeley", "both") and len(self.berk):
+            b = self.berk
+            bs = list(b["subject"].unique()) if berk_subjects is None else list(berk_subjects)
+            thr.append(b[(b["status"] == "ok") & b["G50"].notna()])
+            cen.append(b[b["status"] == "no_stimulation"])
+            subs += bs
+        cols = ["subject", "axis", "tau_us", "G50", "site", "sex"]
+        thr = pd.concat([d[cols] for d in thr], ignore_index=True) if thr else pd.DataFrame(columns=cols)
+        cen = pd.concat([d[cols] for d in cen], ignore_index=True) if cen else pd.DataFrame(columns=cols)
+        thr = thr[thr["axis"].map(lambda a: not axis_variant(a))]
+        cen = cen[cen["axis"].map(lambda a: not axis_variant(a))]
+        eval_axes = sorted(set(self.simulation_axes()) | (set(self.berk["axis"]) & set(self.sim["axis"])
+                                                          if len(self.berk) and len(self.sim) else set()),
+                           key=axis_sort_key)
+        res = scale_factor(thr, self.sim, reference, list(axes), subjects=subs, pool=pool, eval_axes=eval_axes,
+                           n_boot=opt["scale_n_boot"] if n_boot is None else n_boot, seed=opt["scale_seed"],
+                           same_sex_models=opt["same_sex_models"], censored=cen)
+        t = thr[thr["subject"].isin(subs)].drop_duplicates("subject")
+        res["no_model"] = sorted(t.loc[~t["sex"].astype(str).str.upper().isin(list(opt["same_sex_models"])),
+                                       "subject"]) if reference == "same_sex" else []
+        return res
+
+    def simulation_mean(self, axis: str):
+        """Mean over ALL the simulated models of their lowest thresholds on this axis (simulations.simulation_mean)."""
+        from ..simulations import simulation_mean
+        return simulation_mean(self.sim, axis, self.simulation_models())
 
     @property
     def empty(self) -> bool:
@@ -140,6 +246,11 @@ class Dataset:
             v = s[col].dropna() if col in s else pd.Series(dtype=float)
             out[name] = (float(np.floor(v.min())), float(np.ceil(v.max())), float(v.mean())) if len(v) else \
                 (dflt[0], dflt[1], float(np.mean(dflt)))
+        berk = getattr(self, "berk", None)
+        if berk is not None and len(berk) and berk["age_years"].notna().any():   # age filter covers Berkeley too
+            b = berk.drop_duplicates("subject")["age_years"].dropna()
+            lo, hi, m = out["age"]
+            out["age"] = (min(lo, float(np.floor(b.min()))), max(hi, float(np.ceil(b.max()))), m)   # mean: ours
         return out
 
     def select_subjects(self, axis, picked=None, sexes=None, age_range=None) -> tuple:
@@ -162,7 +273,7 @@ class Dataset:
         return target_axes(self.axes())
 
     def select_subjects_any(self, picked=None, sexes=None, age_range=None) -> tuple:
-        """Subjects passing the filters, over ALL axes (used by the axis-scaling tab)."""
+        """Subjects passing the filters, over ALL axes (for analyses that use several axes)."""
         info = self.pulses.drop_duplicates("subject")[["subject", "sex", "age_years"]]
         if picked:
             info = info[info["subject"].isin(picked)]
@@ -228,7 +339,13 @@ class Dataset:
                 self._subj[k] = subject_lines(self.df(sel), self.fit(sel), level=self.level)
             return self._subj[k]
 
-    # ------------------------------------------------------------------ all axes (axis scaling)
+    def mean_threshold(self, sel: Selection) -> dict:
+        """Subjects' straight lines through their session thresholds on the axis + their mean line
+        (`mean_lines.mean_threshold_analysis`: thresholds ok/separated, separated -> bracket midpoint)."""
+        from ..mean_lines import mean_threshold_analysis
+        return mean_threshold_analysis(self.sessions(sel.axis), axes=[sel.axis], subjects=sel.subjects)
+
+    # ------------------------------------------------------------------ all axes (between-subject analyses)
     def sessions_all(self) -> pd.DataFrame:
         """Individual G50 of every subject x axis x rise time (no profile CI: fast), cached."""
         with self._lock:
@@ -243,51 +360,9 @@ class Dataset:
                 self._sess_ci = fit_all_sessions(self.pulses, self.level, with_ci=True)
             return self._sess_ci
 
-    def scaling_targets(self) -> tuple:
-        """Configured scaling targets that exist in the data (all combined axes if none of them does)."""
-        have = set(self.targets())
-        t = tuple(x for x in self.scaling_opt["targets"] if x in have)
-        return t or tuple(self.targets())
-
-    def scaling(self, ss: ScaleSel) -> dict:
-        """Axis scaling between subjects (no bootstrap), cached. Uses the fast individual G50 (same values as with CI)."""
-        with self._lock:
-            if ss.key not in self._scal:
-                self._scal[ss.key] = scaling_analysis(self.sessions_all(), ss.options, subjects=ss.subjects)
-            return self._scal[ss.key]
-
-    def run_scaling_bootstrap(self, ss: ScaleSel, n_boot: int) -> dict:
-        """Measurement bootstrap (intervals only). Needs the interval of every individual G50: the first call computes
-        them (about 30 s on the real data). Only called on demand."""
-        with self._lock:
-            r = scaling_analysis(self.sessions_ci_all(), ss.options, subjects=ss.subjects)
-            unc = scaling_uncertainty(r, n_boot=int(n_boot), seed=self.seed, level=self.level)
-            self._scalboot[ss.key] = unc
-            return unc
-
-    def scaling_result(self, ss: ScaleSel) -> tuple:
-        """(result with the bootstrap intervals appended when they were computed for this selection, bootstrap_used).
-        The main values are those of `scaling` in both cases."""
-        with self._lock:
-            unc = self._scalboot.get(ss.key)
-            return with_intervals(self.scaling(ss), unc), unc is not None
-
-    def _scaling_bundle(self, scal: dict | None) -> bytes:
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            for name, df in _scaling_files(scal).items():
-                z.writestr(name, df.to_csv(index=False))
-            z.writestr("selection.json", json.dumps(dict(level=self.level, scaling_bootstrap=(scal or {}).get("bootstrap"),
-                                                         pairs=[list(p) for p in (scal or {}).get("pairs", [])]),
-                                                    indent=2, default=str))
-        return buf.getvalue()
-
     # ------------------------------------------------------------------ export
-    def export_bundle(self, sel: Selection | None, scal: dict | None = None) -> bytes:
-        """ZIP with the fitted parameters (betas + SE, dG_min, SR_min + CIs), curves and settings; with `scal`
-        (axis scaling result) the scaling tables are added. `sel` None: scaling tables only."""
-        if sel is None:
-            return self._scaling_bundle(scal)
+    def export_bundle(self, sel: Selection) -> bytes:
+        """ZIP with the fitted parameters (betas + SE, dG_min, SR_min + CIs), curves and settings."""
         r, fit = self.line(sel), self.fit(sel)
         sc, sp = self.subject_lines(sel)
         ses = self.sessions(sel.axis)
@@ -298,7 +373,6 @@ class Dataset:
                  "model_parameters_betas.csv": betas, "subject_lines.csv": sc,
                  "subject_line_parameters.csv": sp, "subject_tau_curves.csv": ses,
                  "pulses_used.csv": r["df"]}
-        files.update(_scaling_files(scal))
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             for name, df in files.items():
@@ -309,14 +383,6 @@ class Dataset:
                         flags=list(fit.flags))
             z.writestr("selection.json", json.dumps(info, indent=2, default=str))
         return buf.getvalue()
-
-
-def _scaling_files(scal: dict | None) -> dict:
-    if not scal:
-        return {}
-    return {"scaling_single_axis_factors.csv": scal["factors"], "scaling_rule_errors.csv": scal["errors"],
-            "scaling_predictions.csv": scal["predictions"], "scaling_rule_summary.csv": scal["summary"],
-            "scaling_unusable_sessions.csv": scal["unusable"]}
 
 
 def make_selection(ds: Dataset, v: dict) -> Selection | None:

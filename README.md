@@ -35,6 +35,7 @@ To update later: `conda env update -f environment.yml --prune`.
 | `parsing` | `data_dir_name` | `pns_data`: only `.txt` files directly in this folder are read (`pns_data_raw` is ignored) |
 | | `pooling` | `all` = pool every session of a subject x axis x tau (default); `latest` = most recent session only (as `pns_to_excel.py`) |
 | | `drop_exact_duplicates` | a file saved twice is counted once and flagged |
+| | `axis_variants` | tags in the session file name that make a separate axis: with `[shift_20mm]`, a file of axis X named `..._shift_20mm_...` belongs to the axis `X shift_20mm`, analysed like any other axis (figures, lines, tables), e.g. to compare shifted and unshifted measurements. Simulations and Berkeley only exist for the plain axes, and a variant axis never enters the scale factor α |
 | `quality` | `min_subjects_per_axis`, `plausible` | warning thresholds of the data-quality report |
 | `model` | `covariates` | any of `age`, `sex`, `bmi` (`[]` = none) |
 | | `tau_interactions` | covariate x rise-time terms (covariates may change SR_min) |
@@ -77,7 +78,12 @@ python -m pns_glm.cli fit              # model per axis
 python -m pns_glm.cli lines            # population + per-subject lines with bootstrap intervals
 python -m pns_glm.cli subject-curves   # one 0/1 curve per subject x axis x rise time
 python -m pns_glm.cli plot             # static figures
-python -m pns_glm.cli scaling          # axis scaling between subjects (section 10)
+python -m pns_glm.cli line-combination # line combination between subjects (section 10)
+python -m pns_glm.cli mean-lines       # threshold line per subject x axis + mean line of the subjects (section 11)
+python -m pns_glm.cli import-simulations  # simulated thresholds (.fig) -> simulations/simulation_lines.csv (section 12)
+python -m pns_glm.cli berkeley         # Berkeley thresholds: checks, lines, mean lines (section 12b)
+python -m pns_glm.cli compare-berkeley # our thresholds and mean lines against Berkeley's (section 12b)
+python -m pns_glm.cli bundle <folder>  # self-contained folder to run the GUI elsewhere (section 13)
 python -m pns_glm.cli gui              # interactive explorer
 python -m pns_glm.cli validate --reps 150   # Monte-Carlo check on synthetic data with known parameters
 python -m unittest discover -s tests -t . -v  # unit + end-to-end tests
@@ -100,26 +106,29 @@ The folder is not versioned (`.gitignore`): it holds participant data. Regenerat
 | `subject_lines.csv`, `subject_line_parameters.csv` | line of each subject (`mixed` = population line + random intercept; `separate` = GLM on that subject only) |
 | `subject_tau_curves.csv` | individual G50 per subject x axis x rise time (profile-likelihood CI, slope, bracket [highest No, lowest Yes], status, last estimate of the adaptive algorithm) |
 | `validation_results.csv`, `validation_edge_cases.csv` | Monte-Carlo validation |
-| `scaling_single_axis_factors.csv` | scale factor of X, Y, Z per (reference, target) pair, rise times used, interval if bootstrapped |
-| `scaling_rule_errors.csv`, `scaling_rule_summary.csv` | prediction error of each rule per pair x combined axis; mean over pairs, rank, number of wins |
-| `scaling_predictions.csv` | every predicted point: rise time, reference value, factor, prediction, measurement, error (%) |
-| `scaling_unusable_sessions.csv` | sessions left out of the scaling (no usable threshold) and why |
-| `figures/` | `axis_<axis>_line.png`, `axis_<axis>_subject_lines.png`, `curves_<subject>_<axis>.png` (`+` -> `p`, `-` -> `m`), `scaling_<reference>_to_<target>.png`, `scaling_rule_errors.png`, `scaling_single_axis_factors.png` |
+| `line_combination_lines.csv` | line of each subject x axis: intercept, slope, rheobase, chronaxie, rise times used, status |
+| `line_combination_ratios.csv` | rheobase and chronaxie ratios target / reference per pair and single axis |
+| `line_combination_errors.csv`, `line_combination_summary.csv` | prediction error of each rule per pair x combined axis; mean, rank, wins |
+| `line_combination_predictions.csv` | every predicted point: rise time, measurement, prediction, error (%) |
+| `subject_threshold_lines.csv`, `mean_threshold_lines.csv` | straight line through the thresholds of each subject x axis; mean line of the subjects per axis (rheobase, slope, chronaxie, common rise-time range, status) |
+| `figures/thresholds_<subject>.png`, `figures/thresholds_mean.png` | all axes of one subject on one plot; all mean lines on one plot |
+| `figures/thresholds_grid_<subject>.png`, `figures/thresholds_grid_mean.png` | one panel per axis on one figure, every pulse drawn transparent: one subject (its line), or every subject with the mean line |
+| `figures/` | `axis_<axis>_line.png`, `axis_<axis>_subject_lines.png`, `curves_<subject>_<axis>.png` (`+` -> `p`, `-` -> `m`) |
 
 Status values. Model: `ok | no_data | no_stimulation | all_stimulation | not_converged`. Individual session:
 `ok | separated | no_stimulation | all_stimulation | single_level | slope_not_positive | too_few_pulses`. A status other than `ok`
 is never replaced by an invented number: the bracket or the censoring is reported instead.
 
 ## 6. Interactive GUI (`python -m pns_glm.cli gui`, then open http://127.0.0.1:8050)
-* **Left column, changes with the tab.** Always: subjects (empty = all), sex and age filters, uncertainty (bootstrap), exports.
-  *Threshold line / Subjects / Model & data:* axis; covariates (age, sex, BMI), covariate x tau terms, GLM or mixed model, penalty;
-  covariate values of the line (sliders / menu, instant, no refit); display options.
-  *Axis scaling:* reference subject, pair shown in the figure, combined axes to predict, rules drawn, session options.
+* **Left column:** subjects (empty = all), sex and age filters; axis; covariates (age, sex, BMI), covariate x tau terms, GLM or
+  mixed model, penalty; covariate values of the line (sliders / menu, instant, no refit); display options; uncertainty
+  (bootstrap); exports.
 * **Threshold line:** G50(tau) + band, pulses (red = stimulated, green = not stimulated), individual G50 with 95% CI, parameter table.
+  Display option **mean threshold line of the subjects**: each selected subject's straight line through its thresholds (dotted)
+  and their mean line (black, solid where every line was measured), with the equations and a table (section 11).
+  **Simulations** (Display box): tick a body model to draw its lowest simulated threshold on the axis (section 12).
 * **Subjects:** line of each subject (solid = mixed, dashed = separate), highlight one subject and see its 0/1 curves per rise time.
 * **Model & data:** coefficients, flags, data-quality messages.
-* **Axis scaling:** glossary, prediction figure of one (reference, target) pair, prediction error of each rule (figure + tables),
-  scale factors of the single axes (figure + table). See section 10.
 * **Bootstrap on demand (uncertainty only, it never changes a value):** press *Compute bootstrap* (subjects are resampled, 200 replicates by default, from a few seconds to a minute).
   The result is cached for that model and those covariate values; moving a covariate afterwards falls back to the delta-method band
   until you recompute.
@@ -160,63 +169,147 @@ pns_glm/  parsing.py demographics.py axes.py quality.py       data -> tidy table
           lines.py subject_curves.py                           lines, bootstrap, individual curves
           plots.py hardware.py                                 static figures, hardware limits
           synthetic.py validation.py                           validation on synthetic data
-          scaling.py                                           axis scaling between subjects
+          thresholds.py line_combination.py                    session thresholds, line combination between subjects
+          mean_lines.py                                        mean threshold line of several subjects
+          matlab_fig.py simulations.py                         read MATLAB .fig (R2014b+), simulated thresholds
+          scale_factor.py                                      single factor simulation -> measurement
+          berkeley.py berkeley_compare.py                      Berkeley thresholds, comparison with ours
+          bundle.py                                            self-contained GUI folder
           gui/ state.py figures.py app.py                      interactive explorer
           cli.py                                               commands
-tests/    parsing, models, lines, scaling, GUI back-end, end-to-end
+tests/    parsing, models, lines, thresholds, line combination, simulations, scale factor, Berkeley, GUI back-end,
+          bundle, end-to-end
 ```
 
-## 10. Axis scaling between subjects
-**Question.** Can a combined axis (X+Y, X+Z, Y+Z) of one subject be predicted from another subject's measurement on that same combined
-axis, using only how the two subjects differ on the single axes X, Y and Z?
+## 10. Line combination between subjects (in progress)
+Being built (see `PROMPT_line_combination.md`). A combined axis (X+Y, X+Z, Y+Z) of a target subject is predicted from the
+reference subject's line on that combined axis, using how the two subjects differ on the single axes X, Y, Z.
 
-### Words used
-| Word | Meaning |
-|---|---|
-| Reference | the subject whose measured curves are used to make the prediction |
-| Target | the subject whose combined axis is predicted; its combined-axis measurements are only used to check the prediction |
-| Straight line | least-squares line G = a + b x rise time through the measured points of one subject on one axis (the shape of a PNS threshold line). Measured points are never joined to each other. In the figures the line is extended from rise time 0 to the edge; the pale part lies outside the measured rise times and is display only |
-| Scale factor | target threshold / reference threshold on one single axis: **one value per axis and per pair** |
-| Rule | how the scale factors of the single axes become one factor for a combined axis |
-| Prediction error | typical distance between prediction and measurement, in % (10% = on average 10% off) |
-| Bootstrap interval | range compatible with the measurement uncertainty of each threshold (95%); it never changes a value |
+* Line of one subject on one axis: `G50(tau) = a + b*tau = R*(1 + tau/c)`, rheobase `R = a` (mT/m), chronaxie `c = a/b` (us).
+* Ratios on a single axis: `r_R = R_target / R_reference`, `r_c = c_target / c_reference`.
+* A rule (no change, one component axis, geometric or arithmetic mean, smallest, largest, rheobase only, chronaxie only) turns
+  the ratios of the two component axes into one `r_R` and one `r_c`; predicted line `(r_R*R_ref)*(1 + tau/(r_c*c_ref))`.
+* Error: `100*(exp(sqrt(mean[ln(G_pred/G_measured)^2])) - 1)` % on the target's measured thresholds.
 
-### Method
-1. **Thresholds.** One threshold per subject x axis x rise time (individual G50, `subject_tau_curves.csv`). `ok` sessions use their G50;
-   `separated` sessions use the middle of the bracket [highest No, lowest Yes] (option `separated_value: g50` uses the Firth G50).
-   Other statuses are left out and listed in `scaling_unusable_sessions.csv`.
-2. **Reference value at a rise time.** Read on the reference's straight line on that axis, only inside its measured rise times
-   (never extrapolated). Option `interpolate: false` / `--no-interpolate`: only rise times measured on both subjects, measured values.
-   Target values are always the measured ones.
-3. **Scale factor of a single axis** (X, Y, Z) = geometric mean of target / reference over the common rise times.
-   0.80 means the target needs on average 20% less gradient than the reference on that axis; 1.15 means 15% more.
-   The reverse pair gives about the inverse factor.
-4. **Rule -> one factor for the combined axis.** `no_scaling` (factor 1), `factor_X` / `factor_Y` / `factor_Z` (the factor of one
-   component axis), `geometric_mean`, `arithmetic_mean`, `smallest`, `largest` (of the component axes), `best_axis` (the component
-   axis whose factor best predicts the OTHER combined axes of the same pair; never chosen on the axis it predicts).
-5. **Prediction** = rule factor x reference value on the combined axis, at each rise time measured on the target.
-   **Error** = log RMSE between prediction and measurement, shown as % (`100 x (exp(rmse) - 1)`).
-6. **Observed factor** (information only): the factor measured directly on the combined axis, i.e. what a perfect rule would give.
-7. **Uncertainty (optional).** Each threshold is redrawn within its own uncertainty (`ok`: profile-likelihood CI; `separated`: uniform
-   in the bracket), everything is recomputed, 2.5 / 97.5 percentiles. The main values are computed without bootstrap.
-
-Reference: `each` = every subject in turn (all ordered pairs), or a fixed subject. Options: `config.yaml`, section `scaling:`.
-
-### Commands
 ```
-python -m pns_glm.cli scaling                       # every subject in turn as reference, intervals with lines.n_boot draws
-python -m pns_glm.cli scaling --bootstrap 0         # no interval (fast)
-python -m pns_glm.cli scaling --reference <subject>  # one fixed reference
-python -m pns_glm.cli scaling --statuses ok         # control: ok sessions only
-python -m pns_glm.cli scaling --no-interpolate      # control: same rise times only
+python -m pns_glm.cli line-combination                       # every subject in turn as reference
+python -m pns_glm.cli line-combination --reference <subject> # one fixed reference
+python -m pns_glm.cli line-combination --statuses ok         # control: ok sessions only
+```
+Options: `config.yaml`, section `line_combination:`. Results on real subjects are not versioned: keep them in `RESULTS_local.md`.
+
+## 11. Mean threshold line of several subjects
+
+Each subject x axis gets a least-squares straight line through its session thresholds (status `ok` -> G50, `separated` ->
+middle of [highest No, lowest Yes]; `no_stimulation` is censored: drawn as a triangle at the highest gradient tested, never
+fitted). The mean line of the subjects is the arithmetic mean of their lines:
+
+```
+G50_s(tau)    = a_s + b_s*tau = R_s*(1 + tau/c_s)
+G50_mean(tau) = mean(a_s) + mean(b_s)*tau,   R_mean = mean(a_s),   c_mean = R_mean / mean(b_s)
 ```
 
-### Results
-Results on real subjects are not versioned (they identify the participants). Keep them next to the project in `RESULTS_local.md` (ignored by git).
+`c_mean` is not the mean of the chronaxies. A subject needs at least 2 rise times with a threshold to have a line; an axis
+needs at least 2 lines to have a mean (status `too_few_lines`, or `partial` when some subject of the axis has no line). The
+mean is solid over the rise times measured in every subject, dashed beyond (display only).
 
-### Limits
-* **Two subjects** = one pair seen in both directions: the results can contradict a common rule, not prove one.
-* **Few rise times:** the factors of Y and Z rest on 2 rise times each.
-* **One factor per axis** assumes the ratio between subjects does not change with the rise time.
-* **Separated sessions and the straight line** add uncertainty (bracket midpoints, values read on the line); see the controls.
-* **The reference's own measurement error** on the combined axis goes straight into the prediction.
+```
+python -m pns_glm.cli mean-lines                              # axes measured at every rise time by every subject
+python -m pns_glm.cli mean-lines --axes X Y Z --subjects <s1> <s2>
+```
+
+## 12. Simulated thresholds
+
+Simulations are MATLAB figures `<model>_<axes>_axis.fig` (e.g. `MZygote_xy_axis.fig` -> model `MZygote`, axis `X+Y`), one
+straight threshold line per nerve segment (y in mT/m, x = rise time in `simulations.tau_unit`, **ms** by default:
+0.05 -> 50 µs, although the axis label of the figures says µs). They are read without MATLAB (`matlab_fig.py` decodes
+the objects of R2014b+ figures) and stored once as CSV:
+
+```
+python -m pns_glm.cli import-simulations                     # folders in simulations.sources (config.local.yaml)
+python -m pns_glm.cli import-simulations --sources <folder1> <folder2>
+```
+
+The GUI compares the measurements with the **lowest simulated threshold** of each model,
+`G_sim(tau) = min over segments k of G_k(tau)` (first segment stimulated), drawn over the simulated rise times only.
+
+Gradient amplitude: the simulation drives every coil of a combined axis with weight 1 (`axes_weights = [1 1 0]` for
+X+Y, `[1 1 1]` for X+Y+Z, stored in the `.mat` files next to the figures), so a figure gives the amplitude **per
+channel**, while the measurements give the **norm** of the gradient vector. With `simulations.amplitude: per_channel`
+(default) the import converts: `G_mTm = sqrt(number of axes) * G_channel_mTm` (x1, x1.414, x1.732); the figure's value
+stays in the column `G_channel_mTm`. Set `amplitude: norm` for figures that already give the norm, then re-run
+`import-simulations`.
+Option **mean of the models**: arithmetic mean of these lowest thresholds over all the models (e.g. male + female),
+`G_mean(tau) = mean over models m of G_sim,m(tau)`, on the rise times simulated by every model (none if a model lacks the axis).
+`simulations/` is not versioned.
+
+**Single scale factor** (Display box, "Scale factor α", module `scale_factor.py`): one factor between a simulation
+reference (a model, or the mean of the models) and the measured session thresholds (ok -> G50, separated -> bracket
+midpoint; no_stimulation left out) of the selected subjects, on the axes ticked under "Axes used to estimate α" (default: every axis that is both simulated and measured):
+
+    alpha = exp( mean over points of log(G_meas / G_sim) )        G_pred(axis, tau) = alpha * G_sim(axis, tau)
+
+Points: every subject's thresholds, or the mean of the subjects at each (axis, rise time) where every subject has one.
+Only rise times inside the simulated range are used. The Threshold line tab draws `alpha * G_sim` (green, dotted) and a
+table per simulated axis: ratio measured/simulated on the axis, error of the single α on it
+(`100 * (exp(sqrt(mean(log(G_meas / G_pred)^2))) - 1)` %), and, for the axes used, the leave-one-axis-out error
+(α re-estimated without the axis): what to expect on an axis that was not measured.
+
+Options of the same box:
+* **Reference "model of each subject's sex"**: each subject is compared with the model of its sex
+  (`simulations.same_sex_models`, default `{M: MZygote, F: FZygote}`); subjects of unknown sex are left out and listed.
+  Needs every subject's thresholds (not the mean of the subjects).
+* **Measured data used for α**: ours, Berkeley (X, Y, Z; sex / age filters) or both. Combined axes always come from our
+  data only. Berkeley `No_PNS` and our `no_stimulation` are left out and counted per source (inside the simulated rise
+  times of the axes used): leaving them out biases α low.
+* **Uncertainty** (every subject's thresholds): bootstrap over the subjects, resampled within each source
+  (`simulations.scale_n_boot`, `simulations.scale_seed`): 95 % intervals of α per source and of the per-axis ratios;
+  with both sources, α_ours / α_Berkeley on the axes both have, per axis and together, with
+  `p = 2 min(P(d <= 0), P(d >= 0))`, `d` = log of that ratio over the replicates. With very few subjects of ours the
+  interval of our α is too narrow (it cannot show the spread between people).
+
+## 12b. Berkeley thresholds
+
+Thresholds measured at Berkeley with the same methods as ours (X, Y, Z; rise times in the column names, in us;
+`No_PNS` / `NoPNS` = no stimulation up to the highest gradient that can be played). Put the three files
+`Berkeley data <A> axis.csv` in `external/berkeley/` (not versioned: participant data; folder and options in the
+`berkeley:` section of `config.yaml`).
+
+* `pns_glm/berkeley.py` reads them into a table in the SAME format as our individual sessions: a value -> status `ok`
+  (threshold = the value), `No_PNS` -> `no_stimulation` (censored, drawn at `min(max_slew * tau, max_gradient)`, never
+  fitted). Subjects are named `BK<n>`. Quality checks (unreadable values, subject information differing between the
+  files, thresholds lower than at a shorter rise time, outliers by robust z-score of log G at the same axis x rise time)
+  are reported, nothing is removed: list the cells to leave out in `berkeley.exclude`.
+* Threshold lines: the project's method, unchanged (`mean_lines.mean_threshold_analysis`): each subject's
+  least-squares line, then the mean of the intercepts and of the slopes.
+* `python -m pns_glm.cli berkeley [--axes X Y Z] [--sexes F M] [--age-min A] [--age-max B]`: summary, checks, lines,
+  CSV files in `outputs/berkeley/`.
+* GUI, Display box, "Berkeley data" (Threshold line and Subjects tabs, axes X, Y, Z): thresholds and No_PNS (orange,
+  semi-transparent), each subject's line over its measured rise times, mean line (solid over the rise times measured by
+  every line, dashed elsewhere) and the 25-75 % band of the subjects' lines (at each rise time, percentiles of
+  `a_s + b_s * tau` over the lines measured at tau; at least 3 lines). The sex and age filters apply to Berkeley; the
+  subject filter does not. The age slider covers our ages and Berkeley's. No_PNS are drawn as one triangle per rise
+  time with the number of subjects; Berkeley thresholds get the same small horizontal jitter as our pulses.
+* Comparison with our data (`pns_glm/berkeley_compare.py`; GUI option "compare with our data (tables)";
+  `python -m pns_glm.cli compare-berkeley [--axes X Y Z] [--subjects ...] [--sexes F M] [--age-min A] [--age-max B]`,
+  CSV `outputs/berkeley/compare_*.csv`):
+  - each of our thresholds (ok -> G50, separated -> bracket midpoint) is placed in the Berkeley distribution at the same
+    rise time: Berkeley lines `a_s + b_s * tau` evaluated at our tau, only the lines measured at tau (no extrapolation,
+    at least 5 lines); percentile = share of Berkeley values below ours. Under the same population half of our
+    thresholds fall outside the Berkeley 25-75 % interval: two-sided binomial test of that count (points treated as
+    independent, which is optimistic);
+  - our mean line against Berkeley's (R = a_mean, c = a_mean / b_mean, and the line at our rise times inside the
+    Berkeley rise times) with a 95 % percentile interval from a bootstrap over the Berkeley subjects
+    (`berkeley.compare_n_boot`, `berkeley.compare_seed`). Our side has too few subjects for a bootstrap.
+
+## 13. Self-contained GUI folder
+
+```
+python -m pns_glm.cli bundle C:\path\to\PNS_GUI      # --overwrite to replace it
+```
+
+Creates a folder with the code, `config.yaml` with relative paths, `data/` (only the session `.txt` files, `subjects_info.xlsx`,
+`PNS_Martinos.xlsx`), `simulations/` (CSV + source `.fig`), `external/berkeley/` (the Berkeley threshold files, if
+present; flagged in `README_GUI.txt`), `environment.yml` and two launchers: `setup_env.bat` (creates
+the conda environment once) and `run_gui.bat` (starts the GUI and opens the browser). It contains participant data:
+keep it on secured storage.

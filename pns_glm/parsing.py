@@ -68,8 +68,18 @@ class Session:
     issues: list = field(default_factory=list)
 
 
-def parse_session_file(path: Path, data_dir_name: str = "pns_data") -> Session | None:
-    """Parse one summary file. Returns None if it is not a PNS summary at all."""
+def file_variant(name: str, variants=()) -> str | None:
+    """First tag of `variants` found in the file name, delimited by '_', a space, '.' or the ends (case ignored):
+    'subject_..._shift_20mm_2026.txt' with ['shift_20mm'] -> 'shift_20mm'."""
+    for t in variants or ():
+        if re.search(rf"(^|[_\s]){re.escape(t)}([_\s.]|$)", name, re.IGNORECASE):
+            return t
+    return None
+
+
+def parse_session_file(path: Path, data_dir_name: str = "pns_data", axis_variants=()) -> Session | None:
+    """Parse one summary file. Returns None if it is not a PNS summary at all. A file whose name holds one of
+    `axis_variants` (see `file_variant`) belongs to the separate axis '<axis> <tag>', e.g. 'X shift_20mm'."""
     path = Path(path)
     text = read_text(path)
     if "PNS Experiment Summary" not in text:
@@ -88,6 +98,9 @@ def parse_session_file(path: Path, data_dir_name: str = "pns_data") -> Session |
         except ValueError:
             vec = None
     axis = axis_name(vec) if vec else None
+    tag = file_variant(path.name, axis_variants)
+    if axis is not None and tag is not None:
+        axis = f"{axis} {tag}"
     tau_header = _find(rf"^Tau \(rise time\):\s*({NUM})", text, float)
 
     subj_field = _find(r"^Subject:\s*(.+)$", text)
@@ -225,7 +238,7 @@ def load_dataset(cfg: Config) -> ParseResult:
 
     sess_rows, pulse_rows, skipped = [], [], []
     for f in files:
-        s = parse_session_file(f, cfg.data_dir_name)
+        s = parse_session_file(f, cfg.data_dir_name, getattr(cfg, "axis_variants", ()))
         if s is None:
             skipped.append(f.name)
             issues.append(_issue("WARNING", "NOT_A_PNS_FILE", "Not a PNS summary file: skipped.", file=f.name))
