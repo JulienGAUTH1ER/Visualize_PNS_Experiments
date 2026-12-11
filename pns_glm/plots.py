@@ -461,7 +461,7 @@ def plot_variant(c, out, g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_
 
 def plot_axes_overlay(analysis, axes, out, show=("thresholds", "means"), scaled=None, g_max=MAX_GRADIENT_MT_PER_M,
                       slew_max=MAX_SLEW_T_PER_M_PER_S):
-    """Several axes on one strength-duration figure (same content as the GUI's Axes compared tab)."""
+    """Several axes on one strength-duration figure (same content as the GUI with several axes picked)."""
     from .mean_lines import mean_line_values
     thr, cen, lines, mean = analysis["thresholds"], analysis["censored"], analysis["lines"], analysis["mean"]
     fig, ax = plt.subplots(figsize=(8.4, 5.8))

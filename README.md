@@ -152,10 +152,13 @@ is never replaced by an invented number: the bracket or the censoring is reporte
   curves, per-subject lines, individual G50, the pulses used and `selection.json` (all settings, bootstrap used or not, flags).
 
 
-**Axes compared** tab: the axes picked under “Axes shown together” on one figure, one colour per axis: session
+**Several axes at once:** pick several axes in the *Gradient axis* menu. The Threshold line tab then shows them on one
+figure, one colour per axis: session
 thresholds (filled = G50, open = middle of the bracket, triangle = no stimulation up to that gradient), mean line of
 the subjects (thick over their common rise times, dashed beyond), optional subject lines and α × simulation (the
 scale factor of the Display box, applied to every axis shown), and a table of the mean lines (rheobase, chronaxie).
+What is drawn is chosen under “Several axes”, which appears below the menu. The Subjects and Model & data tabs, the
+bootstrap and the ZIP export need a single axis.
 The figure exports as png / svg / pdf or interactive HTML.
 
 ## 7. Methodological notes

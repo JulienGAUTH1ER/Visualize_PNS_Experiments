@@ -24,8 +24,9 @@ SEL = [("axis", "value"), ("subjects", "value"), ("sexes", "value"), ("age_range
 SEL_NAMES = [n for n, _ in SEL]
 VIEW = [("show", "value"), ("methods", "value"), ("subj_view", "value"), ("tab", "value"), ("sim_models", "value"), ("sim_mean", "value"),
         ("scale_ref", "value"), ("scale_axes", "value"), ("scale_pool", "value"), ("scale_source", "value"), ("scale_method", "value"),
-        ("berk_show", "value"), ("cmp_axes", "value"), ("cmp_show", "value")]
+        ("berk_show", "value"), ("cmp_show", "value")]
 VIEW_NAMES = [n for n, _ in VIEW]
+SEVERAL_AXES_TABS = ("line",)          # tabs that can overlay several axes; the others need a single axis
 
 BOX = {"border": "1px solid #e5e7eb", "borderRadius": "8px", "padding": "8px 10px", "marginBottom": "10px"}
 H = {"margin": "0 0 6px 0", "fontSize": "13px", "textTransform": "uppercase", "color": "#6b7280", "letterSpacing": "0.04em"}
@@ -58,6 +59,19 @@ def _notes(items, colour="#92400e"):
 
 def _values(args, names) -> dict:
     return dict(zip(names, args))
+
+
+def _picked_axes(value) -> list:
+    """Value of the axis menu (one axis, or a list when several are picked) -> list of axes."""
+    if not value:
+        return []
+    return [value] if isinstance(value, str) else [a for a in value if a]
+
+
+def _split_axes(ds: Dataset, vals: dict) -> tuple:
+    """(values with `axis` = the single axis or None and `cmp_axes` = every axis picked, True when several)."""
+    axes = [a for a in _picked_axes(vals.get("axis")) if a in ds.axes()]
+    return dict(vals, axis=axes[0] if len(axes) == 1 else None, cmp_axes=axes), len(axes) > 1
 
 
 # ---------------------------------------------------------------------------------- views
@@ -154,7 +168,7 @@ def _subjects_view(ds: Dataset, sel, v):
 
 
 def _axes_view(ds: Dataset, v):
-    """Several axes on one figure (Axes compared tab): (figure, analysis, scale result or None, subjects, axes)."""
+    """Several axes on one figure (several axes picked in the axis menu): (figure, analysis, scale result or None, subjects, axes)."""
     axes = [a for a in (v.get("cmp_axes") or []) if a in ds.axes()]
     subs = ds.select_subjects_any(v.get("subjects"), v.get("sexes"), v.get("age_range"))
     an = ds.mean_threshold_axes(axes, subs)
@@ -170,7 +184,7 @@ def _axes_view(ds: Dataset, v):
 def _axes_children(ds, v):
     fig, an, sc, subs, axes = _axes_view(ds, v)
     if not axes:
-        return [html.Div("Pick the axes to show under “Axes shown together”.")]
+        return [html.Div("Pick the axes to show in the axis menu.")]
     notes = [f"{len(subs)} subject(s): {', '.join(subs)}. Thresholds: ok -> G50, separated -> middle of [highest No, "
              "lowest Yes]; no stimulation -> triangle at the largest gradient tested (not in the lines)."]
     if "alpha" in (v.get("cmp_show") or []):
@@ -531,7 +545,7 @@ def _mpl_export(ds: Dataset, sel, v, ext):
 
 
 def _axes_export(ds: Dataset, v, ext):
-    """Static (matplotlib) figure of the Axes compared tab."""
+    """Static (matplotlib) figure of several axes overlaid."""
     from .. import plots
     fig, an, sc, subs, axes = _axes_view(ds, v)
     if not axes:
@@ -544,7 +558,7 @@ def _axes_export(ds: Dataset, v, ext):
 
 
 def _axes_scaled(ds, v, axes, sc, subs):
-    """{axis: α × simulated curve} for the Axes compared tab, or None. Same-sex reference: drawn only when the
+    """{axis: α × simulated curve} for several axes overlaid, or None. Same-sex reference: drawn only when the
     selected subjects share one sex (one body model)."""
     from ..scale_factor import SAME_SEX, scaled_curve
     if sc is None or not np.isfinite(sc["result"]["alpha"]):
@@ -581,14 +595,15 @@ def create_app(cfg) -> Dash:
                                                           tooltip=SLIDER_TIP, marks=None))], style=BOX),
         html.Div(id="grp_line", children=[
         html.Div([html.H4("Axis", style=H),
-                  lab("Gradient axis", dcc.Dropdown(id="axis", clearable=False)),
-                  lab("Axes shown together (Axes compared tab)", dcc.Dropdown(id="cmp_axes", multi=True,
-                                                                             placeholder="pick axes")),
-                  dcc.Checklist(id="cmp_show", value=["thresholds", "means"],
-                                options=[{"label": " thresholds", "value": "thresholds"},
-                                         {"label": " mean lines", "value": "means"},
-                                         {"label": " subject lines", "value": "subject_lines"},
-                                         {"label": " α × simulation", "value": "alpha"}])], style=BOX),
+                  lab("Gradient axis (pick several to overlay them)",
+                      dcc.Dropdown(id="axis", multi=True, placeholder="pick an axis")),
+                  html.Div(id="box_cmp", style={"display": "none"}, children=lab(
+                      "Several axes (Threshold line tab)",
+                      dcc.Checklist(id="cmp_show", value=["thresholds", "means"],
+                                    options=[{"label": " thresholds", "value": "thresholds"},
+                                             {"label": " mean lines", "value": "means"},
+                                             {"label": " subject lines", "value": "subject_lines"},
+                                             {"label": " α × simulation", "value": "alpha"}])))], style=BOX),
         html.Div([html.H4("Model", style=H),
                   lab("Covariates in the model", dcc.Checklist(
                       id="covariates", options=[{"label": "age", "value": "age"}, {"label": "sex", "value": "sex"},
@@ -682,7 +697,6 @@ def create_app(cfg) -> Dash:
 
     main = html.Div([
         dcc.Tabs(id="tab", value="line", children=[dcc.Tab(label="Threshold line", value="line"),
-                                                   dcc.Tab(label="Axes compared", value="axes"),
                                                    dcc.Tab(label="Subjects", value="subjects"),
                                                    dcc.Tab(label="Model & data", value="model")]),
         dcc.Loading(html.Div(id="content", style={"paddingTop": "8px"}), type="circle"),
@@ -691,14 +705,6 @@ def create_app(cfg) -> Dash:
     app.layout = html.Div([sidebar, main], style={"display": "flex", "fontFamily": "Segoe UI, Arial, sans-serif"})
 
     # ---- (re)load data: axis list, slider bounds
-    @app.callback(Output("cmp_axes", "options"), Output("cmp_axes", "value"),
-                  Input("version", "data"), State("cmp_axes", "value"))
-    def axes_options(_v, picked):
-        axes = ds.axes()
-        keep = [a for a in (picked or []) if a in axes]
-        from ..line_combination import SINGLE_AXES
-        return axes, keep or [a for a in SINGLE_AXES if a in axes]
-
     @app.callback(Output("axis", "options"), Output("axis", "value"),
                   Output("age_range", "min"), Output("age_range", "max"), Output("age_range", "value"),
                   Output("age", "min"), Output("age", "max"), Output("age", "value"),
@@ -713,14 +719,15 @@ def create_app(cfg) -> Dash:
         a, b = rg["age"], rg["bmi"]
         info = ("no data found: check data_root in config.yaml" if ds.empty else
                 f"{ds.pulses['subject'].nunique()} subject(s), {len(axes)} axis(es), {len(ds.pulses)} pulses")
-        return (axes, axis if axis in axes else (axes[0] if axes else None), a[0], a[1], [a[0], a[1]],
+        keep = [x for x in _picked_axes(axis) if x in axes]
+        return (axes, keep or axes[:1], a[0], a[1], [a[0], a[1]],
                 a[0], a[1], round(a[2]), b[0], b[1], round(b[2], 1), info, (version or 0) + 1)
 
     @app.callback(Output("subjects", "options"), Output("subjects", "value"), Output("subj_view", "options"),
                   Input("axis", "value"), Input("version", "data"), State("subjects", "value"))
     def subject_options(axis, _v, picked):
-        """Subjects measured on the axis. The current choice is kept."""
-        subs = ds.subjects(axis) if axis else []
+        """Subjects measured on the axis (on any of them when several are picked). The current choice is kept."""
+        subs = sorted({s for a in _picked_axes(axis) for s in ds.subjects(a)}, key=list(ds.subjects()).index)
         keep = [s for s in (picked or []) if s in subs]
         return subs, keep, subs
 
@@ -731,6 +738,10 @@ def create_app(cfg) -> Dash:
         st = lambda c: {} if c in covs else {"display": "none"}
         return st("age"), st("bmi"), st("sex"), "" if covs else "No covariate in the model: the line is the same for everyone."
 
+    @app.callback(Output("box_cmp", "style"), Input("axis", "value"))
+    def show_cmp(axis):
+        return {} if len(_picked_axes(axis)) > 1 else {"display": "none"}
+
     # ---- main view
     @app.callback(Output("content", "children"),
                   [Input(i, p) for i, p in SEL] + [Input(i, p) for i, p in VIEW] +
@@ -739,7 +750,12 @@ def create_app(cfg) -> Dash:
         vals = _values(args, SEL_NAMES + VIEW_NAMES)
         if ds.empty:
             return html.Div("No data. Check `paths.data_root` in config.yaml, then press “Reload data from disk”.")
-        if vals["tab"] == "axes":
+        vals, several = _split_axes(ds, vals)
+        if several:
+            if vals["tab"] not in SEVERAL_AXES_TABS:
+                return html.Div("Several axes are picked: this tab shows one axis at a time. Keep a single axis in "
+                                "the axis menu, or go to the Threshold line tab to see the axes together.",
+                                style={"color": "#92400e"})
             try:
                 return [k for k in _axes_children(ds, vals) if k is not None]
             except Exception as e:
@@ -760,7 +776,9 @@ def create_app(cfg) -> Dash:
     @app.callback(Output("boot_tick", "data"), Output("boot_status", "children"), Input("boot_btn", "n_clicks"),
                   [State(i, p) for i, p in SEL] + [State("n_boot", "value")], prevent_initial_call=True)
     def boot(n, *args):
-        vals = _values(args[:-1], SEL_NAMES)
+        vals, several = _split_axes(ds, _values(args[:-1], SEL_NAMES))
+        if several:
+            return no_update, "pick a single axis to bootstrap its threshold line"
         sel = make_selection(ds, vals)
         if sel is None or not sel.subjects:
             return no_update, "nothing to bootstrap"
@@ -778,8 +796,10 @@ def create_app(cfg) -> Dash:
                   [State(i, p) for i, p in SEL] + [State(i, p) for i, p in VIEW] + [State("fmt", "value")],
                   prevent_initial_call=True)
     def export_fig(n, *args):
-        vals = _values(args[:-1], SEL_NAMES + VIEW_NAMES)
-        if vals["tab"] == "axes":
+        vals, several = _split_axes(ds, _values(args[:-1], SEL_NAMES + VIEW_NAMES))
+        if several:
+            if vals["tab"] not in SEVERAL_AXES_TABS:
+                return no_update, "several axes are picked: keep a single axis for this tab"
             data, name = _axes_export(ds, vals, args[-1])
             return (dcc.send_bytes(lambda b: b.write(data), name), "") if data else (no_update, "pick axes first")
         sel = make_selection(ds, vals)
@@ -793,11 +813,12 @@ def create_app(cfg) -> Dash:
     @app.callback(Output("dl_html_data", "data"), Input("dl_html", "n_clicks"),
                   [State(i, p) for i, p in SEL] + [State(i, p) for i, p in VIEW], prevent_initial_call=True)
     def export_html(n, *args):
-        vals = _values(args, SEL_NAMES + VIEW_NAMES)
-        if vals["tab"] == "axes":
+        vals, several = _split_axes(ds, _values(args, SEL_NAMES + VIEW_NAMES))
+        if several:
+            if vals["tab"] not in SEVERAL_AXES_TABS:
+                return no_update
             fig, _, _, _, axes = _axes_view(ds, vals)
-            return dcc.send_string(fig.to_html(include_plotlyjs=True), f"axes_{_safe('_'.join(axes))}.html") \
-                if axes else no_update
+            return dcc.send_string(fig.to_html(include_plotlyjs=True), f"axes_{_safe('_'.join(axes))}.html")
         sel = make_selection(ds, vals)
         if sel is None or not sel.subjects or vals["tab"] == "model":
             return no_update
@@ -807,8 +828,8 @@ def create_app(cfg) -> Dash:
     @app.callback(Output("dl_zip_data", "data"), Input("dl_zip", "n_clicks"),
                   [State(i, p) for i, p in SEL] + [State(i, p) for i, p in VIEW], prevent_initial_call=True)
     def export_zip(n, *args):
-        vals = _values(args, SEL_NAMES + VIEW_NAMES)
-        sel = make_selection(ds, vals)
+        vals, _ = _split_axes(ds, _values(args, SEL_NAMES + VIEW_NAMES))
+        sel = make_selection(ds, vals)          # several axes picked: no single axis, nothing to export
         if sel is None or not sel.subjects:
             return no_update
         blob = ds.export_bundle(sel)

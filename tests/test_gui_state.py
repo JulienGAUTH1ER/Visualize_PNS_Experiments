@@ -82,7 +82,7 @@ class TestGuiState(unittest.TestCase):
             from pns_glm.gui import app as A
         except ImportError:
             return
-        v = dict(BASE, tab="axes", show=[], methods=[], subj_view=None, sim_models=[], sim_mean=[], scale_ref=None,
+        v = dict(BASE, tab="line", show=[], methods=[], subj_view=None, sim_models=[], sim_mean=[], scale_ref=None,
                  scale_axes=[], scale_pool="subjects", scale_source="ours", scale_method="geometric", berk_show=[],
                  cmp_axes=["X", "Y"], cmp_show=["thresholds", "means", "subject_lines", "alpha"])
         kids = A._axes_children(self.ds, v)
@@ -90,6 +90,13 @@ class TestGuiState(unittest.TestCase):
         self.assertEqual([t.name for t in fig.data if t.showlegend is not False and t.name and "<b>" in t.name],
                          ["<b>X</b>", "<b>Y</b>"])                              # one legend entry per axis
         self.assertEqual(type(kids[-1]).__name__, "DataTable")
+        # axis menu: one axis -> single-axis views; several -> overlay
+        one, several = A._split_axes(self.ds, dict(v, axis=["X"]))
+        self.assertEqual((one["axis"], one["cmp_axes"], several), ("X", ["X"], False))
+        self.assertEqual(A._split_axes(self.ds, dict(v, axis="X"))[0]["axis"], "X")      # plain string still works
+        two, several = A._split_axes(self.ds, dict(v, axis=["X", "nope", "Y"]))
+        self.assertEqual((two["axis"], two["cmp_axes"], several), (None, ["X", "Y"], True))
+        self.assertEqual(A._split_axes(self.ds, dict(v, axis=[]))[0]["axis"], None)
         import tempfile, os
         from pns_glm.plots import plot_axes_overlay
         with tempfile.TemporaryDirectory() as d:
