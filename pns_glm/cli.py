@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 
 from .config import load_config
 from .parsing import load_dataset
@@ -479,6 +480,15 @@ def cmd_gui(args) -> int:
     return 0
 
 
+def cmd_slides(args):
+    from .slides import build_deck
+    out = build_deck(args.outline, args.out)
+    print(f"-> {out}")
+    if args.open and hasattr(os, "startfile"):
+        os.startfile(out)                              # Windows: opens it in PowerPoint
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="pns_glm", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -586,6 +596,11 @@ def main(argv=None) -> int:
     b.add_argument("--overwrite", action="store_true", help="replace the folder if it exists")
     b.add_argument("--no-fig", action="store_true", help="do not copy the source .fig files of the simulations")
     b.set_defaults(func=cmd_bundle)
+    sd = sub.add_parser("slides", help="PowerPoint deck from a YAML outline (text + figures, see pns_glm/slides.py)")
+    sd.add_argument("outline", nargs="?", default="slides.local.yaml", help="outline file (default: slides.local.yaml)")
+    sd.add_argument("--out", default=None, help="pptx to write (default: deck.output of the outline)")
+    sd.add_argument("--open", action="store_true", help="open the deck when it is written")
+    sd.set_defaults(func=cmd_slides)
     g = sub.add_parser("gui", help="interactive explorer (browser)")
     g.add_argument("--config", default=None)
     g.add_argument("--host", default=None)

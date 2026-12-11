@@ -18,3 +18,4 @@ dependencies:
   - statsmodels>=0.14
   - plotly>=5.20
   - dash>=2.16
+  - python-pptx>=1.0   # slides command

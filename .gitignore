@@ -20,6 +20,7 @@ __pycache__/
 # Machine-specific settings and local results (paths, subject results)
 config.local.yaml
 RESULTS_local.md
+slides.local.yaml
 
 # simulated thresholds (research data, not versioned)
 simulations/

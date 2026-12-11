@@ -98,6 +98,7 @@ python -m pns_glm.cli import-simulations  # simulated thresholds (.fig) -> simul
 python -m pns_glm.cli berkeley         # Berkeley thresholds: checks, lines, mean lines (section 12b)
 python -m pns_glm.cli compare-berkeley # our thresholds and mean lines against Berkeley's (section 12b)
 python -m pns_glm.cli compare-variants # variant axes (e.g. X shift_20mm) against their base axis (section 3b)
+python -m pns_glm.cli slides --open    # PowerPoint deck from slides.local.yaml (section 14)
 python -m pns_glm.cli bundle <folder>  # self-contained folder to run the GUI elsewhere (section 13)
 python -m pns_glm.cli gui              # interactive explorer
 python -m pns_glm.cli validate --reps 150   # Monte-Carlo check on synthetic data with known parameters
@@ -335,3 +336,21 @@ Creates a folder with the code, `config.yaml` with relative paths, `data/` (only
 present; flagged in `README_GUI.txt`), `environment.yml` and two launchers: `setup_env.bat` (creates
 the conda environment once) and `run_gui.bat` (starts the GUI and opens the browser). It contains participant data:
 keep it on secured storage.
+
+
+## 14. Slides from an outline (`python -m pns_glm.cli slides`)
+
+The deck is described by a YAML outline (text, numbers, figures from `outputs/`) and built in one command; the
+layout (16:9, colours, fonts, cards, tables, native charts, speaker notes) is done by `pns_glm/slides.py`, whose
+docstring lists the slide types (`title`, `section`, `bullets`, `image`, `table`, `stats`, `bars`, `closing`).
+
+```
+python -m pns_glm.cli slides --open                 # slides.local.yaml -> deck.output, opened in PowerPoint
+python -m pns_glm.cli slides other.yaml --out x.pptx
+```
+
+* Edit the outline, rebuild: changes made directly in PowerPoint are lost at the next build (close the deck in
+  PowerPoint before rebuilding, or the file is locked).
+* `skip: true` leaves a slide out without deleting it; `**bold**` inside any text.
+* `slides.local.yaml` and `outputs/slides/` hold real results: they are not versioned.
+* Needs `python-pptx` (in `environment.yml` / `requirements.txt`).
