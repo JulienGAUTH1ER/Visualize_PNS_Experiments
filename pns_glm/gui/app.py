@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 from dash import Dash, Input, Output, State, dash_table, dcc, html, no_update
 
-from .figures import variant_figure, add_berkeley, add_mean_threshold_lines, add_scaled_simulation, add_simulation_mean, add_simulations, line_figure, subject_curves_figure, subject_lines_figure
+from .figures import axes_figure, variant_figure, add_berkeley, add_mean_threshold_lines, add_scaled_simulation, add_simulation_mean, add_simulations, line_figure, subject_curves_figure, subject_lines_figure
 from .state import Dataset, make_selection
 
 SEL = [("axis", "value"), ("subjects", "value"), ("sexes", "value"), ("age_range", "value"),
@@ -24,7 +24,7 @@ SEL = [("axis", "value"), ("subjects", "value"), ("sexes", "value"), ("age_range
 SEL_NAMES = [n for n, _ in SEL]
 VIEW = [("show", "value"), ("methods", "value"), ("subj_view", "value"), ("tab", "value"), ("sim_models", "value"), ("sim_mean", "value"),
         ("scale_ref", "value"), ("scale_axes", "value"), ("scale_pool", "value"), ("scale_source", "value"), ("scale_method", "value"),
-        ("berk_show", "value")]
+        ("berk_show", "value"), ("cmp_axes", "value"), ("cmp_show", "value")]
 VIEW_NAMES = [n for n, _ in VIEW]
 
 BOX = {"border": "1px solid #e5e7eb", "borderRadius": "8px", "padding": "8px 10px", "marginBottom": "10px"}
@@ -151,6 +151,45 @@ def _subjects_view(ds: Dataset, sel, v):
         fig2 = subject_curves_figure(d[d["subject"] == hi], ses[ses["subject"] == hi], ds.hw,
                                      title=f"{hi} - axis {sel.axis}: individual 0/1 curves")
     return fig, fig2, sp
+
+
+def _axes_view(ds: Dataset, v):
+    """Several axes on one figure (Axes compared tab): (figure, analysis, scale result or None, subjects, axes)."""
+    axes = [a for a in (v.get("cmp_axes") or []) if a in ds.axes()]
+    subs = ds.select_subjects_any(v.get("subjects"), v.get("sexes"), v.get("age_range"))
+    an = ds.mean_threshold_axes(axes, subs)
+    show = list(v.get("cmp_show") or [])
+    sc = None
+    if "alpha" in show and v.get("scale_ref") and axes:
+        sel = make_selection(ds, dict(v, axis=axes[0]))
+        sc = _scale(ds, sel, v) if sel is not None else None
+    fig = axes_figure(an, ds.hw, axes, show=show, scaled=_axes_scaled(ds, v, axes, sc, subs))
+    return fig, an, sc, subs, axes
+
+
+def _axes_children(ds, v):
+    fig, an, sc, subs, axes = _axes_view(ds, v)
+    if not axes:
+        return [html.Div("Pick the axes to show under “Axes shown together”.")]
+    notes = [f"{len(subs)} subject(s): {', '.join(subs)}. Thresholds: ok -> G50, separated -> middle of [highest No, "
+             "lowest Yes]; no stimulation -> triangle at the largest gradient tested (not in the lines)."]
+    if "alpha" in (v.get("cmp_show") or []):
+        if not v.get("scale_ref"):
+            notes.append("α × simulation: choose a reference under “Scale factor α” (Display).")
+        elif sc is not None:
+            notes.append(f"α = {sc['result']['alpha']:.3f} ({sc['reference']}, from the axes ticked under "
+                         "“Axes used to estimate α”), applied to every axis shown.")
+            if v.get("scale_ref") == "same_sex":
+                notes.append("Same-sex reference: drawn only when the selected subjects share one sex.")
+    m = an["mean"].copy()
+    tab = pd.DataFrame(dict(axis=m["axis"], n_subjects=m["n_subjects"], rheobase_mTm=m["rheobase_mTm"].round(1),
+                            chronaxie_us=m["chronaxie_us"].round(0), slope_mTm_per_us=m["slope_mTm_per_us"].round(4),
+                            common_rise_times_us=[f"{a:g}-{b:g}" if np.isfinite(a) else "" for a, b in
+                                                  zip(m["tau_min_us"], m["tau_max_us"])], status=m["status"]))
+    bad = [r["axis"] for _, r in m.iterrows() if np.isfinite(r["slope_mTm_per_us"]) and r["slope_mTm_per_us"] <= 0]
+    if bad:
+        notes.append("Mean line with a slope ≤ 0 (not physiological, look at the subject lines): " + ", ".join(bad))
+    return [_notes(notes, "#374151"), _graph(fig), html.H4("Mean threshold line per axis", style=H), _table(tab, 15)]
 
 
 def _graph(fig):
@@ -491,6 +530,35 @@ def _mpl_export(ds: Dataset, sel, v, ext):
         return out.read_bytes(), f"{name}.{ext}"
 
 
+def _axes_export(ds: Dataset, v, ext):
+    """Static (matplotlib) figure of the Axes compared tab."""
+    from .. import plots
+    fig, an, sc, subs, axes = _axes_view(ds, v)
+    if not axes:
+        return None, None
+    with ds._lock, tempfile.TemporaryDirectory() as td:
+        out = Path(td) / f"figure.{ext}"
+        plots.plot_axes_overlay(an, axes, out, show=v.get("cmp_show") or (),
+                                scaled=_axes_scaled(ds, v, axes, sc, subs), **ds.hw)
+        return out.read_bytes(), f"axes_{_safe('_'.join(axes))}.{ext}"
+
+
+def _axes_scaled(ds, v, axes, sc, subs):
+    """{axis: α × simulated curve} for the Axes compared tab, or None. Same-sex reference: drawn only when the
+    selected subjects share one sex (one body model)."""
+    from ..scale_factor import SAME_SEX, scaled_curve
+    if sc is None or not np.isfinite(sc["result"]["alpha"]):
+        return None
+    ref = v.get("scale_ref")
+    if ref == SAME_SEX:
+        sex = ds.pulses.drop_duplicates("subject").set_index("subject").reindex(list(subs))["sex"]
+        mods = {ds.scale_options()["same_sex_models"].get(s) for s in sex}
+        ref = mods.pop() if len(mods) == 1 else None
+        if not ref:
+            return None
+    return {a: scaled_curve(ds.sim, ref, a, sc["result"]["alpha"]) for a in axes}
+
+
 # ---------------------------------------------------------------------------------- app
 def create_app(cfg) -> Dash:
     ds = Dataset(cfg)
@@ -513,7 +581,14 @@ def create_app(cfg) -> Dash:
                                                           tooltip=SLIDER_TIP, marks=None))], style=BOX),
         html.Div(id="grp_line", children=[
         html.Div([html.H4("Axis", style=H),
-                  lab("Gradient axis", dcc.Dropdown(id="axis", clearable=False))], style=BOX),
+                  lab("Gradient axis", dcc.Dropdown(id="axis", clearable=False)),
+                  lab("Axes shown together (Axes compared tab)", dcc.Dropdown(id="cmp_axes", multi=True,
+                                                                             placeholder="pick axes")),
+                  dcc.Checklist(id="cmp_show", value=["thresholds", "means"],
+                                options=[{"label": " thresholds", "value": "thresholds"},
+                                         {"label": " mean lines", "value": "means"},
+                                         {"label": " subject lines", "value": "subject_lines"},
+                                         {"label": " α × simulation", "value": "alpha"}])], style=BOX),
         html.Div([html.H4("Model", style=H),
                   lab("Covariates in the model", dcc.Checklist(
                       id="covariates", options=[{"label": "age", "value": "age"}, {"label": "sex", "value": "sex"},
@@ -607,6 +682,7 @@ def create_app(cfg) -> Dash:
 
     main = html.Div([
         dcc.Tabs(id="tab", value="line", children=[dcc.Tab(label="Threshold line", value="line"),
+                                                   dcc.Tab(label="Axes compared", value="axes"),
                                                    dcc.Tab(label="Subjects", value="subjects"),
                                                    dcc.Tab(label="Model & data", value="model")]),
         dcc.Loading(html.Div(id="content", style={"paddingTop": "8px"}), type="circle"),
@@ -615,6 +691,14 @@ def create_app(cfg) -> Dash:
     app.layout = html.Div([sidebar, main], style={"display": "flex", "fontFamily": "Segoe UI, Arial, sans-serif"})
 
     # ---- (re)load data: axis list, slider bounds
+    @app.callback(Output("cmp_axes", "options"), Output("cmp_axes", "value"),
+                  Input("version", "data"), State("cmp_axes", "value"))
+    def axes_options(_v, picked):
+        axes = ds.axes()
+        keep = [a for a in (picked or []) if a in axes]
+        from ..line_combination import SINGLE_AXES
+        return axes, keep or [a for a in SINGLE_AXES if a in axes]
+
     @app.callback(Output("axis", "options"), Output("axis", "value"),
                   Output("age_range", "min"), Output("age_range", "max"), Output("age_range", "value"),
                   Output("age", "min"), Output("age", "max"), Output("age", "value"),
@@ -655,6 +739,11 @@ def create_app(cfg) -> Dash:
         vals = _values(args, SEL_NAMES + VIEW_NAMES)
         if ds.empty:
             return html.Div("No data. Check `paths.data_root` in config.yaml, then press “Reload data from disk”.")
+        if vals["tab"] == "axes":
+            try:
+                return [k for k in _axes_children(ds, vals) if k is not None]
+            except Exception as e:
+                return html.Div(f"Could not build this view: {type(e).__name__}: {e}", style={"color": "#b00020"})
         sel = make_selection(ds, vals)
         if sel is None:
             return html.Div("Choose an axis.")
@@ -690,6 +779,9 @@ def create_app(cfg) -> Dash:
                   prevent_initial_call=True)
     def export_fig(n, *args):
         vals = _values(args[:-1], SEL_NAMES + VIEW_NAMES)
+        if vals["tab"] == "axes":
+            data, name = _axes_export(ds, vals, args[-1])
+            return (dcc.send_bytes(lambda b: b.write(data), name), "") if data else (no_update, "pick axes first")
         sel = make_selection(ds, vals)
         if sel is None or not sel.subjects:
             return no_update, "nothing to export"
@@ -702,6 +794,10 @@ def create_app(cfg) -> Dash:
                   [State(i, p) for i, p in SEL] + [State(i, p) for i, p in VIEW], prevent_initial_call=True)
     def export_html(n, *args):
         vals = _values(args, SEL_NAMES + VIEW_NAMES)
+        if vals["tab"] == "axes":
+            fig, _, _, _, axes = _axes_view(ds, vals)
+            return dcc.send_string(fig.to_html(include_plotlyjs=True), f"axes_{_safe('_'.join(axes))}.html") \
+                if axes else no_update
         sel = make_selection(ds, vals)
         if sel is None or not sel.subjects or vals["tab"] == "model":
             return no_update

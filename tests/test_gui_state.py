@@ -72,6 +72,31 @@ class TestGuiState(unittest.TestCase):
         fig = add_mean_threshold_lines(go.Figure(), m, 1000.0)
         self.assertGreater(len(fig.data), 0)
 
+    def test_axes_compared(self):
+        subs = self.ds.select_subjects_any()
+        an = self.ds.mean_threshold_axes(["X", "Y", "nope"], subs)
+        self.assertEqual(sorted(an["mean"]["axis"]), ["X", "Y"])               # unknown axis ignored
+        self.assertIs(self.ds.mean_threshold_axes(["X", "Y", "nope"], subs), an)   # cached
+        try:
+            import plotly.graph_objects as go  # noqa: F401
+            from pns_glm.gui import app as A
+        except ImportError:
+            return
+        v = dict(BASE, tab="axes", show=[], methods=[], subj_view=None, sim_models=[], sim_mean=[], scale_ref=None,
+                 scale_axes=[], scale_pool="subjects", scale_source="ours", scale_method="geometric", berk_show=[],
+                 cmp_axes=["X", "Y"], cmp_show=["thresholds", "means", "subject_lines", "alpha"])
+        kids = A._axes_children(self.ds, v)
+        fig = A._axes_view(self.ds, v)[0]
+        self.assertEqual([t.name for t in fig.data if t.showlegend is not False and t.name and "<b>" in t.name],
+                         ["<b>X</b>", "<b>Y</b>"])                              # one legend entry per axis
+        self.assertEqual(type(kids[-1]).__name__, "DataTable")
+        import tempfile, os
+        from pns_glm.plots import plot_axes_overlay
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "a.png")
+            plot_axes_overlay(an, ["X", "Y"], out, show=["thresholds", "means", "subject_lines"])
+            self.assertGreater(os.path.getsize(out), 1000)
+
     def test_simulations(self):
         from pns_glm.simulations import SIM_COLUMNS
         import pandas as pd

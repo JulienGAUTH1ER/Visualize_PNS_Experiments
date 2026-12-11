@@ -1,0 +1,9 @@
+#!/bin/sh
+# Blocks a push whose commits contain participant data (see pns_glm/privacy.py). Needs the pns_glm environment.
+for p in python py; do
+  if command -v "$p" >/dev/null 2>&1 && "$p" -c "import yaml, pandas" >/dev/null 2>&1; then
+    exec "$p" -m pns_glm.cli check-private --push
+  fi
+done
+echo "check-private: no Python with the project's packages (activate the pns_glm environment): push blocked"
+exit 1

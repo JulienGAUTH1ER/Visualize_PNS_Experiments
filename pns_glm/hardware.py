@@ -5,8 +5,32 @@ the subject could not be tested, which is shown as a grey 'unreachable' zone in 
 Limits are set in config.yaml (section `hardware`)."""
 from __future__ import annotations
 
-MAX_GRADIENT_MT_PER_M = 200.0
+MAX_GRADIENT_MT_PER_M = 200.0           # fallbacks only: the values used come from config.yaml (`hardware`)
 MAX_SLEW_T_PER_M_PER_S = 900.0          # numerically equal to mT/m per ms
+
+# rise-time axis of the figures (config.yaml `display`, applied by config.load_config through `configure`)
+DISPLAY = {"x_min_us": 600.0, "x_margin_us": 150.0}
+
+
+def limits(raw_cfg: dict | None) -> dict:
+    """g_max / slew_max of config.yaml `hardware` (keyword arguments of the figure functions)."""
+    hw = (raw_cfg or {}).get("hardware", {}) or {}
+    return dict(g_max=float(hw.get("max_gradient_mTm", MAX_GRADIENT_MT_PER_M)),
+                slew_max=float(hw.get("max_slew_Tm_s", MAX_SLEW_T_PER_M_PER_S)))
+
+
+def configure(raw_cfg: dict | None) -> None:
+    """Apply config.yaml `display` (right end of the rise-time axis of every figure)."""
+    d = (raw_cfg or {}).get("display", {}) or {}
+    for k in DISPLAY:
+        if d.get(k) is not None:
+            DISPLAY[k] = float(d[k])
+
+
+def x_axis_max(taus=()) -> float:
+    """Right end of the rise-time axis: at least display.x_min_us, and the longest rise time + display.x_margin_us."""
+    t = [float(x) for x in taus if x == x]
+    return max([DISPLAY["x_min_us"]] + [x + DISPLAY["x_margin_us"] for x in t])
 
 
 def max_gradient_for_tau(tau_us: float, g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_PER_S) -> float:

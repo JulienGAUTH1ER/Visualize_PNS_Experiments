@@ -69,10 +69,13 @@ class Session:
 
 
 def file_variant(name: str, variants=()) -> str | None:
-    """First tag of `variants` found in the file name, delimited by '_', a space, '.' or the ends (case ignored):
-    'subject_..._shift_20mm_2026.txt' with ['shift_20mm'] -> 'shift_20mm'."""
+    """First tag of `variants` found in the file name, delimited by '_', '-', a space, '.' or the ends (case
+    ignored). Inside the tag, '_', '-', a space or nothing are the same separator: 'shift_20mm', 'shift 20mm',
+    'shift-20mm' and 'shift20mm' all match the tag 'shift_20mm'."""
     for t in variants or ():
-        if re.search(rf"(^|[_\s]){re.escape(t)}([_\s.]|$)", name, re.IGNORECASE):
+        parts = [re.escape(p) for p in re.split(r"[_\s\-]+", t) if p]
+        body = r"[_\s\-]*".join(parts)
+        if re.search(rf"(^|[_\s\-]){body}([_\s\-.]|$)", name, re.IGNORECASE):
             return t
     return None
 

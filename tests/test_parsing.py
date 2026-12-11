@@ -90,6 +90,9 @@ class TestSessionParsing(unittest.TestCase):
         self.assertEqual(parse_session_file(shift).meta["axis"], "X")                 # no variant configured
         self.assertIsNone(file_variant("a_noshift_20mm_b.txt", ["shift_20mm"]))       # whole tag only
         self.assertEqual(file_variant("a_SHIFT_20MM.txt", ["shift_20mm"]), "shift_20mm")
+        for n in ("a_shift 20mm_2026.txt", "a_shift-20mm_2026.txt", "a_shift20mm_2026.txt", "a shift_20mm.txt"):
+            self.assertEqual(file_variant(n, ["shift_20mm"]), "shift_20mm", n)        # same tag, other separator
+        self.assertIsNone(file_variant("a_shift_200mm_b.txt", ["shift_20mm"]))
         self.assertEqual((base_axis("X shift_20mm"), axis_variant("X shift_20mm"), axis_variant("X")),
                          ("X", "shift_20mm", ""))
         self.assertEqual(components("X+Y shift_20mm"), ["X", "Y"])

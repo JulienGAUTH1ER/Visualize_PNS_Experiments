@@ -202,11 +202,12 @@ def cmd_mean_lines(args) -> int:
     print(r["mean"].drop(columns=["intercept_mTm"]).round(3).to_string(index=False))
     if not args.no_figures:
         from .plots import plot_mean_lines_all_axes, plot_threshold_grid, plot_thresholds_all_axes
-        hw = cfg.raw.get("hardware", {}) or {}
-        hwkw = dict(g_max=float(hw.get("max_gradient_mTm", 200.0)), slew_max=float(hw.get("max_slew_Tm_s", 900.0)))
+        from .hardware import limits
+        hwkw = limits(cfg.raw)
         fig_dir = out / "figures"
         fig_dir.mkdir(exist_ok=True)
-        x_max = float(args.x_max)
+        from .hardware import x_axis_max
+        x_max = float(args.x_max) if args.x_max is not None else x_axis_max(sessions["tau_us"])
         for s in sorted(sessions["subject"].unique(), key=subject_sort_key):
             plot_thresholds_all_axes(r["thresholds"][r["thresholds"]["subject"] == s],
                                      r["censored"][r["censored"]["subject"] == s], r["lines"][r["lines"]["subject"] == s],
@@ -246,8 +247,8 @@ def cmd_plot(args) -> int:
     spec = _spec_from_args(cfg, args)
     fits = fit_all_axes(res.pulses, spec)
     sessions = fit_all_sessions(res.pulses, level)
-    hw = cfg.raw.get("hardware", {}) or {}
-    hwkw = dict(g_max=float(hw.get("max_gradient_mTm", 200.0)), slew_max=float(hw.get("max_slew_Tm_s", 900.0)))
+    from .hardware import limits
+    hwkw = limits(cfg.raw)
     fig_dir = cfg.ensure_output_dir() / "figures"
     fig_dir.mkdir(exist_ok=True)
     raw_cov = {k: v for k, v in dict(age=args.age, sex=args.sex, bmi=args.bmi).items() if v is not None}
@@ -311,7 +312,7 @@ def cmd_berkeley(args) -> int:
         print(f"no Berkeley file in {b['options']['dir']} (berkeley.dir / berkeley.file_pattern in config.yaml)"); return 1
     ses = b["sessions"]
     subs = select_berkeley_subjects(ses, args.sexes, (args.age_min, args.age_max))
-    r = berkeley_line_analysis(ses, args.axes, subs)
+    r = berkeley_line_analysis(ses, args.axes or list(dict.fromkeys(b["options"]["axis_map"].values())), subs)
     out = cfg.ensure_output_dir() / "berkeley"
     out.mkdir(exist_ok=True)
     summ = berkeley_summary(b["raw"])
@@ -356,7 +357,8 @@ def cmd_compare_berkeley(args) -> int:
     ours = args.subjects or sorted(ses["subject"].unique())
     bsub = select_berkeley_subjects(b["sessions"], args.sexes, (args.age_min, args.age_max))
     opt = b["options"]
-    c = compare_with_berkeley(ses, b["sessions"], args.axes, ours, bsub, opt["compare_n_boot"], opt["compare_seed"])
+    axes = args.axes or list(dict.fromkeys(opt["axis_map"].values()))
+    c = compare_with_berkeley(ses, b["sessions"], axes, ours, bsub, opt["compare_n_boot"], opt["compare_seed"])
     out = cfg.ensure_output_dir() / "berkeley"
     out.mkdir(exist_ok=True)
     for k in ("points", "summary", "lines", "values"):
@@ -395,8 +397,8 @@ def cmd_compare_variants(args) -> int:
     ses = fit_all_sessions(res.pulses, float((cfg.raw.get("lines", {}) or {}).get("level", 0.95)), with_ci=False)
     out = cfg.ensure_output_dir() / "variants"
     out.mkdir(exist_ok=True)
-    hw = dict(g_max=float((cfg.raw.get("hardware", {}) or {}).get("max_gradient_mTm", 200.0)),
-              slew_max=float((cfg.raw.get("hardware", {}) or {}).get("max_slew_Tm_s", 900.0)))
+    from .hardware import limits
+    hw = limits(cfg.raw)
     print("Equations")
     for n, e in EQUATIONS:
         print(f"  {n}: {e}")
@@ -480,9 +482,18 @@ def cmd_gui(args) -> int:
     return 0
 
 
+def cmd_check_private(args):
+    from .privacy import main as check_main
+    return check_main(args.mode)
+
+
 def cmd_slides(args):
     from .slides import build_deck
-    out = build_deck(args.outline, args.out)
+    try:
+        out = build_deck(args.outline, args.out)
+    except PermissionError as e:
+        print(f"cannot write {e.filename}: close it in PowerPoint, then run the command again")
+        return 1
     print(f"-> {out}")
     if args.open and hasattr(os, "startfile"):
         os.startfile(out)                              # Windows: opens it in PowerPoint
@@ -562,19 +573,20 @@ def main(argv=None) -> int:
     ml.add_argument("--statuses", nargs="+", default=["ok", "separated"], help="session statuses used as thresholds")
     ml.add_argument("--separated-value", choices=["midpoint", "g50"], default="midpoint",
                     help="threshold of a separated session")
-    ml.add_argument("--x-max", type=float, default=600.0, help="right end of the rise-time axis of the figures (us)")
+    ml.add_argument("--x-max", type=float, default=None,
+                    help="right end of the rise-time axis of the figures (us); default: config.yaml display")
     ml.add_argument("--no-figures", action="store_true", help="skip the figures")
     ml.set_defaults(func=cmd_mean_lines)
     bk = sub.add_parser("berkeley", help="Berkeley thresholds: checks, subject lines and mean line (as mean-lines)")
     bk.add_argument("--config", default=None)
-    bk.add_argument("--axes", nargs="+", default=["X", "Y", "Z"])
+    bk.add_argument("--axes", nargs="+", default=None, help="default: the axes of config.yaml berkeley.axis_map")
     bk.add_argument("--sexes", nargs="+", default=None, help="F and/or M (default: both)")
     bk.add_argument("--age-min", type=float, default=0.0)
     bk.add_argument("--age-max", type=float, default=200.0)
     bk.set_defaults(func=cmd_berkeley)
     cb = sub.add_parser("compare-berkeley", help="our thresholds and mean lines against Berkeley's (X, Y, Z)")
     cb.add_argument("--config", default=None)
-    cb.add_argument("--axes", nargs="+", default=["X", "Y", "Z"])
+    cb.add_argument("--axes", nargs="+", default=None, help="default: the axes of config.yaml berkeley.axis_map")
     cb.add_argument("--subjects", nargs="+", default=None, help="our subjects (default: all)")
     cb.add_argument("--sexes", nargs="+", default=None, help="Berkeley subjects: F and/or M (default: both)")
     cb.add_argument("--age-min", type=float, default=0.0)
@@ -596,6 +608,12 @@ def main(argv=None) -> int:
     b.add_argument("--overwrite", action="store_true", help="replace the folder if it exists")
     b.add_argument("--no-fig", action="store_true", help="do not copy the source .fig files of the simulations")
     b.set_defaults(func=cmd_bundle)
+    cp = sub.add_parser("check-private", help="block participant data in commits / pushes (git hooks in .githooks/)")
+    g_ = cp.add_mutually_exclusive_group()
+    g_.add_argument("--staged", dest="mode", action="store_const", const="staged", help="staged files (pre-commit)")
+    g_.add_argument("--push", dest="mode", action="store_const", const="push", help="commits not on the remote")
+    g_.add_argument("--all", dest="mode", action="store_const", const="all", help="every tracked file (default)")
+    cp.set_defaults(func=cmd_check_private, mode="all")
     sd = sub.add_parser("slides", help="PowerPoint deck from a YAML outline (text + figures, see pns_glm/slides.py)")
     sd.add_argument("outline", nargs="?", default="slides.local.yaml", help="outline file (default: slides.local.yaml)")
     sd.add_argument("--out", default=None, help="pptx to write (default: deck.output of the outline)")

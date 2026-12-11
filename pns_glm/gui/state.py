@@ -76,8 +76,8 @@ class Dataset:
         lc = lines_cfg if lines_cfg is not None else (raw.get("lines", {}) or {})
         self.level, self.seed = float(lc.get("level", 0.95)), int(lc.get("seed", 0))
         self.n_grid, self.n_boot_default = int(lc.get("n_grid", 60)), int(lc.get("n_boot", 200))
-        hw = hardware if hardware is not None else (raw.get("hardware", {}) or {})
-        self.hw = dict(g_max=float(hw.get("max_gradient_mTm", 200.0)), slew_max=float(hw.get("max_slew_Tm_s", 900.0)))
+        from ..hardware import limits
+        self.hw = limits({"hardware": hardware} if hardware is not None else raw)
         self._lock = threading.RLock()
         self.reload()
 
@@ -364,6 +364,16 @@ class Dataset:
         (`mean_lines.mean_threshold_analysis`: thresholds ok/separated, separated -> bracket midpoint)."""
         from ..mean_lines import mean_threshold_analysis
         return mean_threshold_analysis(self.sessions(sel.axis), axes=[sel.axis], subjects=sel.subjects)
+
+    def mean_threshold_axes(self, axes, subjects) -> dict:
+        """`mean_threshold` of several axes at once (thresholds, censored sessions, subject lines, mean lines)."""
+        from ..mean_lines import mean_threshold_analysis
+        axes = [a for a in axes if a in self.axes()]
+        key = ("axes_mean", tuple(axes), tuple(subjects))
+        with self._lock:
+            if key not in self._lines:
+                self._lines[key] = mean_threshold_analysis(self.sessions_all(), axes=axes, subjects=list(subjects))
+            return self._lines[key]
 
     # ------------------------------------------------------------------ all axes (between-subject analyses)
     def sessions_all(self) -> pd.DataFrame:

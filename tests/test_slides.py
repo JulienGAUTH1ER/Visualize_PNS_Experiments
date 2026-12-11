@@ -44,6 +44,35 @@ class TestSlides(unittest.TestCase):
             texts = [sh.text_frame.text for sh in prs.slides[3].shapes if sh.has_text_frame]
             self.assertTrue(any("bold two" in t for t in texts))
 
+    def test_template(self):
+        """A template's first slide becomes the title slide; its other slides are left out."""
+        from pptx.util import Inches
+        with tempfile.TemporaryDirectory() as d:
+            t = Presentation()
+            t.slide_width, t.slide_height = Inches(13.333), Inches(7.5)
+            s1 = t.slides.add_slide(t.slide_layouts[5])          # title only
+            s1.shapes.title.text = "Old title"
+            tb = s1.shapes.add_textbox(Inches(1), Inches(3), Inches(10), Inches(3)).text_frame
+            tb.text = "Intro"
+            for line in ("old bullet", "old code line"):
+                tb.add_paragraph().text = line
+            s1.shapes.add_shape(1, Inches(0.7), Inches(0.6), Inches(11), Inches(2))   # decoration
+            t.slides.add_slide(t.slide_layouts[6])
+            t.save(os.path.join(d, "tpl.pptx"))
+            p = os.path.join(d, "o.yaml")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("deck: {template: tpl.pptx, output: o.pptx}\nslides:\n"
+                        "  - {type: title, title: New, subtitle: S, bullets: [b1, b2], date: D}\n"
+                        "  - {type: section, title: Part}\n")
+            prs = Presentation(build_deck(p))
+            self.assertEqual(len(prs.slides), 2)
+            self.assertEqual(prs.slides[0].shapes.title.text, "New")
+            texts = " | ".join(sh.text_frame.text for sh in prs.slides[0].shapes if sh.has_text_frame)
+            self.assertIn("b2", texts)
+            self.assertNotIn("old bullet", texts)
+            self.assertEqual(len([sh for sh in prs.slides[1].shapes if not sh.has_text_frame or
+                                  not sh.text_frame.text]), 1)  # the decoration was copied
+
     def test_errors(self):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "o.yaml")

@@ -91,6 +91,10 @@ hardware:                        # gradient system limits (same values as the ex
   max_gradient_mTm: 200.0
   max_slew_Tm_s: 900.0           # max reachable G at rise time tau = min(slew * tau, max_gradient)
 
+display:                         # figures (GUI and saved images)
+  x_min_us: 600                  # rise-time axis goes at least to this value (us)
+  x_margin_us: 150               # ... and to the longest rise time measured + this margin
+
 gui:
   host: 127.0.0.1               # use 0.0.0.0 to open the app from another computer
   port: 8050

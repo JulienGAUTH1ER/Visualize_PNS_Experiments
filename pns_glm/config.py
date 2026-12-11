@@ -77,6 +77,8 @@ def load_config(path: str | os.PathLike | None = None) -> Config:
     if pooling not in ("all", "latest"):
         raise ValueError(f"parsing.pooling must be 'all' or 'latest', got {pooling!r}")
 
+    from .hardware import configure
+    configure(raw)
     return Config(
         raw=raw,
         data_root=data_root,

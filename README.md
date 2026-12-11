@@ -151,6 +151,13 @@ is never replaced by an invented number: the bracket or the censoring is reporte
 * **Exports:** *Figure* (PNG / SVG / PDF of the current view), *Interactive HTML* (self-contained), *ZIP* with betas + SE, line parameters,
   curves, per-subject lines, individual G50, the pulses used and `selection.json` (all settings, bootstrap used or not, flags).
 
+
+**Axes compared** tab: the axes picked under “Axes shown together” on one figure, one colour per axis: session
+thresholds (filled = G50, open = middle of the bracket, triangle = no stimulation up to that gradient), mean line of
+the subjects (thick over their common rise times, dashed beyond), optional subject lines and α × simulation (the
+scale factor of the Display box, applied to every axis shown), and a table of the mean lines (rheobase, chronaxie).
+The figure exports as png / svg / pdf or interactive HTML.
+
 ## 7. Methodological notes
 * **Adaptive design.** Each level depends only on previous responses, so the likelihood of the pulse-by-pulse model stays valid
   (likelihood-based inference is not biased by sequential designs when the model is correct). The cost is that levels cluster around
@@ -341,7 +348,7 @@ keep it on secured storage.
 ## 14. Slides from an outline (`python -m pns_glm.cli slides`)
 
 The deck is described by a YAML outline (text, numbers, figures from `outputs/`) and built in one command; the
-layout (16:9, colours, fonts, cards, tables, native charts, speaker notes) is done by `pns_glm/slides.py`, whose
+layout (16:9, boxes, tables, native charts, speaker notes) is done by `pns_glm/slides.py`, whose
 docstring lists the slide types (`title`, `section`, `bullets`, `image`, `table`, `stats`, `bars`, `closing`).
 
 ```
@@ -351,6 +358,34 @@ python -m pns_glm.cli slides other.yaml --out x.pptx
 
 * Edit the outline, rebuild: changes made directly in PowerPoint are lost at the next build (close the deck in
   PowerPoint before rebuilding, or the file is locked).
+* Look: white slides, small centred underlined title, content in rectangles outlined in colour whose text starts
+  with a bold lead (`"**Label:** text"`), figure on the left and boxes on the right.
+* `deck.template: <file.pptx>`: the deck keeps the theme (fonts, colours) of an existing presentation and reuses its
+  first slide as the title slide (its card and motif also frame the section slides); its other slides are left out.
 * `skip: true` leaves a slide out without deleting it; `**bold**` inside any text.
 * `slides.local.yaml` and `outputs/slides/` hold real results: they are not versioned.
 * Needs `python-pptx` (in `environment.yml` / `requirements.txt`).
+
+
+## 15. Participant data never leaves this computer
+
+Pulse files, subject information, results, simulations, Berkeley data, local settings and decks are git-ignored
+(`.gitignore`). On top of that, two git hooks (`.githooks/`) run `python -m pns_glm.cli check-private`:
+
+* **pre-commit** (staged files) and **pre-push** (every commit not yet on GitHub) are refused when they contain a
+  data / result file (`outputs/`, `simulations/`, `external/`, `.xlsx`, `.mat`, `.csv`, `.png`, `.pptx`, ...), a
+  `*.local.yaml` / `RESULTS_local.md`, a **real subject ID** (the folder names under `data_root/impulse_dir` on this
+  machine), a personal path `C:\Users\<name>` or an e-mail address (GitHub noreply excepted);
+* enable them once per clone: `git config core.hooksPath .githooks`; they need the `pns_glm` environment (without
+  it the commit / push is refused);
+* audit everything that is tracked: `python -m pns_glm.cli check-private --all`.
+
+Fictitious test data (`tests/`) use invented names (S000, BK01, ...).
+
+
+## 16. Settings: everything in config.yaml
+
+No setting is written in the code: the data folders, the gradient limits (`hardware`), the rise-time range of the
+figures (`display`), the body models per sex (`simulations.same_sex_models`), the Berkeley axes
+(`berkeley.axis_map`, default axes of `berkeley` / `compare-berkeley`), bootstrap counts and seeds. Values specific to
+this computer (paths) go in `config.local.yaml`. The code keeps only fallbacks used when a key is missing.

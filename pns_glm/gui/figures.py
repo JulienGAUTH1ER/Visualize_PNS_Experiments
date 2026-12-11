@@ -6,7 +6,7 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from ..hardware import max_gradient_for_tau, rheobase_chronaxie, sigmoid
+from ..hardware import max_gradient_for_tau, rheobase_chronaxie, sigmoid, x_axis_max
 
 STIM, NOSTIM, LINE, THRESH, REACH = "red", "green", "#1565c0", "#ff8c00", "#e5e5e5"
 PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
@@ -55,7 +55,7 @@ def line_figure(df, curve, params, sessions, hw, axis, show=("pulses", "jitter",
                 status="ok", flags=None) -> go.Figure:
     """Strength-duration plot G50(tau) of one axis, pulses overlaid."""
     fig = go.Figure()
-    x_max = max(600.0, float(df["tau_us"].max()) + 150) if len(df) else 600.0   # measured range + margin
+    x_max = x_axis_max(df["tau_us"])                       # measured range + margin (config display)
     _reach(fig, x_max, hw["g_max"], hw["slew_max"])
     tau_us = curve["tau_ms"].to_numpy() * 1000
     if curve["g50"].notna().any():
@@ -250,7 +250,7 @@ def subject_lines_figure(df, sub_curves, hw, axis, methods=("mixed", "separate")
                          show=("pulses", "jitter")) -> go.Figure:
     """Threshold line of each subject (one colour per subject): solid = mixed model, dashed = separate fit."""
     fig = go.Figure()
-    x_max = max(600.0, float(df["tau_us"].max()) + 150) if len(df) else 600.0   # measured range + margin
+    x_max = x_axis_max(df["tau_us"])                       # measured range + margin (config display)
     _reach(fig, x_max, hw["g_max"], hw["slew_max"])
     subs = sorted(df["subject"].unique()) if len(df) else []
     colour = {s: PALETTE[i % len(PALETTE)] for i, s in enumerate(subs)}
@@ -330,7 +330,7 @@ def variant_figure(c: dict, hw) -> go.Figure:
     the highest gradient played) and the joint model's threshold lines (solid = base, dashed = variant)."""
     fig = go.Figure()
     thr, m = c["thresholds"], c["model"]
-    x_max = max(600.0, float(thr["tau_us"].max()) + 150) if len(thr) else 600.0
+    x_max = x_axis_max(thr["tau_us"])
     _reach(fig, x_max, hw["g_max"], hw["slew_max"])
     for (ax, which), col, sym in zip(((c["base"], "base"), (c["variant"], "variant")), VARIANT_COLS,
                                      ("circle", "diamond")):
@@ -356,4 +356,84 @@ def variant_figure(c: dict, hw) -> go.Figure:
                       title=dict(text=f"{c['variant']} vs {c['base']}", x=0.01),
                       xaxis=dict(title="rise time (µs)", range=[0, x_max]),
                       yaxis=dict(title="gradient amplitude (mT/m)", range=[0, hw["g_max"] * 1.2]))
+    return fig
+
+
+def _axis_colour(axis: str, i: int) -> str:
+    """Same colour per axis as the static figures (plots.AXIS_COLOURS); other axes (variants): Plotly palette."""
+    from ..plots import AXIS_COLOURS
+    return AXIS_COLOURS.get(axis, PALETTE[(i + 5) % len(PALETTE)])
+
+
+def axes_figure(analysis: dict, hw: dict, axes, show=("thresholds", "means"), scaled=None,
+                x_max: float | None = None) -> go.Figure:
+    """Several axes on one strength-duration figure, one colour per axis.
+    `analysis` = `mean_lines.mean_threshold_analysis` of these axes: session thresholds (filled = G50, open = middle of
+    the bracket, triangle = no stimulation up to that gradient), subject lines (thin, dotted), mean line of the subjects
+    (thick, solid over the rise times of every subject, dashed elsewhere). `scaled` = {axis: curve} of
+    alpha x simulation (dotted, same colour)."""
+    from ..mean_lines import mean_line_values
+    fig = go.Figure()
+    thr, cen, lines, mean = analysis["thresholds"], analysis["censored"], analysis["lines"], analysis["mean"]
+    taus = [float(d["tau_us"].max()) for d in (thr, cen) if len(d)]
+    x_max = max([x_max or 0.0, x_axis_max(taus)])
+    _reach(fig, x_max, hw["g_max"], hw["slew_max"])
+    x = np.array([0.0, x_max])
+    offsets = np.linspace(-6, 6, len(axes)) if len(axes) > 1 else [0.0]
+    for k, a in enumerate(axes):
+        col = _axis_colour(a, k)
+        g = f"ax_{a}"
+        fig.add_trace(go.Scatter(x=[None], y=[None], mode="lines+markers", name=f"<b>{a}</b>", legendgroup=g,
+                                 line=dict(color=col, width=4), marker=dict(color=col, size=8)))
+        if "thresholds" in show:
+            t = thr[thr["axis"] == a]
+            for src, sym in (("G50", "circle"), ("bracket_midpoint", "circle-open")):
+                s = t[t["threshold_source"] == src]
+                if len(s):
+                    fig.add_trace(go.Scatter(
+                        x=s["tau_us"] + offsets[k], y=s["G50"], mode="markers", legendgroup=g, showlegend=False,
+                        marker=dict(symbol=sym, size=9, color=col, line=dict(width=2, color=col)),
+                        customdata=np.column_stack([s["subject"], s["status"]]),
+                        hovertemplate=f"{a} | %{{customdata[0]}}<br>%{{x:.0f}} µs: %{{y:.1f}} mT/m "
+                                      f"(%{{customdata[1]}})<extra></extra>"))
+            c = cen[(cen["axis"] == a) & (cen["status"] == "no_stimulation")]
+            if len(c):
+                fig.add_trace(go.Scatter(
+                    x=c["tau_us"] + offsets[k], y=c["g_max"], mode="markers", legendgroup=g, showlegend=False,
+                    marker=dict(symbol="triangle-up-open", size=11, color=col, line=dict(width=2, color=col)),
+                    customdata=c["subject"],
+                    hovertemplate=f"{a} | %{{customdata}}<br>no stimulation up to %{{y:.0f}} mT/m at %{{x:.0f}} µs"
+                                  "<extra></extra>"))
+        if "subject_lines" in show:
+            for _, l in lines[lines["axis"] == a].iterrows():
+                if np.isfinite(l["intercept_mTm"]) and np.isfinite(l["slope_mTm_per_us"]):
+                    fig.add_trace(go.Scatter(x=x, y=l["intercept_mTm"] + l["slope_mTm_per_us"] * x, mode="lines",
+                                             legendgroup=g, showlegend=False, opacity=0.6,
+                                             line=dict(color=col, width=1.2, dash="dot"),
+                                             hovertemplate=f"{a} | {l['subject']}<br>%{{x:.0f}} µs: %{{y:.1f}} mT/m"
+                                                           "<extra></extra>"))
+        m = mean[mean["axis"] == a]
+        if "means" in show and len(m) and np.isfinite(m.iloc[0]["intercept_mTm"]):
+            r = m.iloc[0]
+            fig.add_trace(go.Scatter(x=x, y=mean_line_values(r, x), mode="lines", legendgroup=g, showlegend=False,
+                                     line=dict(color=col, width=2, dash="dash"), hoverinfo="skip"))
+            if np.isfinite(r["tau_min_us"]):
+                xs = np.array([r["tau_min_us"], r["tau_max_us"]])
+                fig.add_trace(go.Scatter(x=xs, y=mean_line_values(r, xs), mode="lines", legendgroup=g,
+                                         showlegend=False, line=dict(color=col, width=5),
+                                         hovertemplate=f"{a}: mean of {int(r['n_subjects'])} subjects<br>"
+                                                       "%{x:.0f} µs: %{y:.1f} mT/m<extra></extra>"))
+        d = (scaled or {}).get(a)
+        if d is not None and len(d):
+            fig.add_trace(go.Scatter(x=d["tau_us"], y=d["G_pred_mTm"], mode="lines", legendgroup=g, showlegend=False,
+                                     line=dict(color=col, width=3, dash="dot"),
+                                     hovertemplate=f"{a}: α × simulation<br>%{{x:.0f}} µs: %{{y:.1f}} mT/m"
+                                                   "<extra></extra>"))
+    ys = [hw["g_max"] * 1.1] + [float(d["G_pred_mTm"].max()) * 1.05 for d in (scaled or {}).values() if len(d)]
+    fig.update_xaxes(title="rise time τ (µs)", range=[0, x_max])
+    fig.update_yaxes(title="gradient amplitude (mT/m)", range=[0, max(ys)])
+    fig.update_layout(**BASE, height=620, title=dict(
+        text="Axes compared<br><sup>filled = G50, open = middle of the bracket, triangle = no stimulation up to that "
+             "gradient; thick = mean line of the subjects (dashed outside their common rise times)"
+             + ("; dotted = α × simulation" if scaled else "") + "</sup>"))
     return fig
