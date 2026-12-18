@@ -11,7 +11,8 @@ Input: one CSV per axis, `<prefix> <A> axis.csv` (A = X, Y, Z), one row per subj
 `berkeley_sessions` returns a table in the SAME format as our individual sessions (`subject_curves.fit_all_sessions`):
 a value -> status `ok`, G50 = the value; No_PNS -> status `no_stimulation`, G50 = NaN, g_max = highest gradient
 reachable at that rise time = min(max_slew * tau, max_gradient) (`hardware`). So the existing threshold-line code
-(`thresholds.session_thresholds`, `line_combination.subject_lines`, `mean_lines`) is used unchanged.
+(`thresholds.session_thresholds`, `line_combination.subject_lines`, `mean_lines`) is used unchanged
+(least squares through the thresholds: Berkeley has no pulses, unlike our data, whose lines are fitted on the pulses).
 Subjects are renamed `<subject_prefix><number>` (BK01, ...) so they never mix with ours.
 """
 from __future__ import annotations
@@ -144,7 +145,8 @@ def berkeley_sessions(raw: pd.DataFrame, opt: dict) -> pd.DataFrame:
         d = d[~m]
     d["status"] = np.where(d["kind"] == "value", "ok", "no_stimulation")
     d["G50"] = d["G_mTm"]
-    d["g_max"] = [max_gradient_for_tau(t, opt["max_gradient_mTm"], opt["max_slew_Tm_s"]) for t in d["tau_us"]]
+    d["g_max"] = [max_gradient_for_tau(t, opt["max_gradient_mTm"], opt["max_slew_Tm_s"], a)   # norm limit of the axis
+                  for t, a in zip(d["tau_us"], d["axis"])]
     d["tau_ms"] = d["tau_us"] / 1000.0
     d["site"] = "Berkeley"
     return d.reindex(columns=SESSION_COLUMNS).reset_index(drop=True)

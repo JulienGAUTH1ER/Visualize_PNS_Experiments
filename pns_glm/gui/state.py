@@ -359,11 +359,22 @@ class Dataset:
                 self._subj[k] = subject_lines(self.df(sel), self.fit(sel), level=self.level)
             return self._subj[k]
 
+    def pulse_lines(self) -> pd.DataFrame:
+        """Threshold line of every subject x axis fitted on its 0/1 pulses, with profile intervals on R and c
+        (`pulse_lines.pulse_subject_lines`), computed once."""
+        from ..pulse_lines import pulse_subject_lines
+        with self._lock:
+            if "pulse_lines" not in self._lines:
+                self._lines["pulse_lines"] = (pulse_subject_lines(self.pulses, level=self.level) if not self.empty
+                                              else pulse_subject_lines(pd.DataFrame()))
+            return self._lines["pulse_lines"]
+
     def mean_threshold(self, sel: Selection) -> dict:
-        """Subjects' straight lines through their session thresholds on the axis + their mean line
-        (`mean_lines.mean_threshold_analysis`: thresholds ok/separated, separated -> bracket midpoint)."""
+        """Subjects' threshold lines on the axis (fitted on their pulses, `pulse_lines`) + their mean line
+        (`mean_lines.mean_threshold_analysis`); the session thresholds are kept for the figures."""
         from ..mean_lines import mean_threshold_analysis
-        return mean_threshold_analysis(self.sessions(sel.axis), axes=[sel.axis], subjects=sel.subjects)
+        return mean_threshold_analysis(self.sessions(sel.axis), axes=[sel.axis], subjects=sel.subjects,
+                                       lines=self.pulse_lines())
 
     def mean_threshold_axes(self, axes, subjects) -> dict:
         """`mean_threshold` of several axes at once (thresholds, censored sessions, subject lines, mean lines)."""
@@ -372,7 +383,8 @@ class Dataset:
         key = ("axes_mean", tuple(axes), tuple(subjects))
         with self._lock:
             if key not in self._lines:
-                self._lines[key] = mean_threshold_analysis(self.sessions_all(), axes=axes, subjects=list(subjects))
+                self._lines[key] = mean_threshold_analysis(self.sessions_all(), axes=axes, subjects=list(subjects),
+                                                           lines=self.pulse_lines())
             return self._lines[key]
 
     # ------------------------------------------------------------------ all axes (between-subject analyses)

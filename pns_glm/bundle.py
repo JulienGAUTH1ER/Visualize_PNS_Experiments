@@ -89,7 +89,8 @@ Contents
 Adding data
   * new subject:  copy its folder into data/Impulse_meas/<subject>/{data_dir}/ (the .txt session files), add the
     subject to data/subjects_info.xlsx, then press "Reload data from disk" in the GUI.
-  * new simulations: put the <model>_<axes>_axis.fig files in a folder, then in an Anaconda Prompt in this folder:
+  * new simulations: put the <model>_<axes>_axis.fig files or the Thresholds_<AXIS>_axis_<model> folders in a folder,
+    then in an Anaconda Prompt in this folder:
         conda activate pns_glm
         python -m pns_glm.cli import-simulations --sources <folder> [<folder> ...]
     (rise times of the figures in {tau_unit}; change simulations.tau_unit in config.yaml if needed)
@@ -113,7 +114,7 @@ def _relative_config(raw: dict, n_sources: int) -> dict:
 
 def make_bundle(cfg, project_dir: Path, dest: Path, overwrite: bool = False, include_fig: bool = True) -> dict:
     """Build the folder (see module docstring). Returns a summary dict (counts, paths)."""
-    from .simulations import load_simulations, simulation_options
+    from .simulations import find_simulation_files, load_simulations, simulation_options
     dest = Path(dest).resolve()
     project_dir = Path(project_dir).resolve()
     if dest == project_dir or project_dir in dest.parents:
@@ -161,8 +162,14 @@ def make_bundle(cfg, project_dir: Path, dest: Path, overwrite: bool = False, inc
     for i, s in enumerate(sources):
         out = dest / "simulations" / "fig" / f"source_{i + 1}"
         out.mkdir(parents=True)
-        for f in sorted(Path(s).glob("*.fig")):
-            shutil.copy2(f, out / f.name)
+        for kind, path in find_simulation_files([s]):
+            if kind == "figure":
+                shutil.copy2(path, out / path.name)
+            else:                                       # Thresholds_<AXIS>_axis_<model>: its .fig / .mat files
+                (out / path.name).mkdir()
+                for f in sorted(path.iterdir()):
+                    if f.is_file() and f.suffix.lower() in (".fig", ".mat"):
+                        shutil.copy2(f, out / path.name / f.name)
 
     # Berkeley thresholds (external site): the files of berkeley.file_pattern
     from .berkeley import berkeley_options

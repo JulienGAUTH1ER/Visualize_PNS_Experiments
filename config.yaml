@@ -65,7 +65,8 @@ line_combination:                # BETWEEN subjects: rheobase and chronaxie rati
 
 simulations:                     # simulated thresholds (body models), compared with the measurements in the GUI
   file: 'simulations/simulation_lines.csv'   # relative to this project folder; written by `import-simulations`
-  sources: []                    # folders with <model>_<axes>_axis.fig files (put the real folders in config.local.yaml)
+  sources: []                    # folders with <model>_<axes>_axis.fig files, Thresholds_<AXIS>_axis_<model> folders
+                                 # (one .fig/.mat per nerve segment), or folders holding them (real folders in config.local.yaml)
   tau_unit: ms                   # unit of the rise time (x values) in the .fig files: ms | us | s
   amplitude: per_channel         # threshold in the .fig files: per_channel (every coil at G, axes_weights [1 1 0] ...:
                                  # converted to the gradient norm, x sqrt(number of axes), like the measurements) | norm

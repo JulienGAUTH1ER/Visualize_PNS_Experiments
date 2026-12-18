@@ -1,6 +1,7 @@
 """Hardware limits of the gradient system, as in the experiment GUI (tk_pns_project, core/hardware.py).
 
-The largest gradient that can be played at rise time tau is min(slew_max * tau, G_max): above it
+The largest gradient that can be played at rise time tau is min(slew_max * tau, G_max) per channel; on a combined
+axis the gradient shown is the norm of [Gx Gy Gz], whose limit is larger (see `axis_factor`). Above it
 the subject could not be tested, which is shown as a grey 'unreachable' zone in the figures.
 Limits are set in config.yaml (section `hardware`)."""
 from __future__ import annotations
@@ -33,9 +34,42 @@ def x_axis_max(taus=()) -> float:
     return max([DISPLAY["x_min_us"]] + [x + DISPLAY["x_margin_us"] for x in t])
 
 
-def max_gradient_for_tau(tau_us: float, g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_PER_S) -> float:
-    """Maximum achievable gradient (mT/m) for a rise time tau_us (us)."""
-    return min(slew_max * tau_us / 1000.0, g_max)
+def axis_factor(axis=None) -> float:
+    """Ratio between the largest gradient NORM that can be played on `axis` and the per-channel limit.
+
+    g_max / slew_max apply to EACH physical channel (X, Y, Z), while the gradient used everywhere is the norm of
+    [Gx Gy Gz]: on a unit direction a, channel c plays G * |a_c|, so the norm can reach limit / max_c |a_c|
+    (1 on X, sqrt 2 on X+Y, sqrt 3 on X+Y+Z), as in the experiment GUI. `axis` = an axis name ('X+Y',
+    'X shift_20mm' ...) or a vector; None or an unreadable name -> 1 (single-channel limit)."""
+    if axis is None:
+        return 1.0
+    import numpy as np
+    if isinstance(axis, str):
+        from .axes import axis_vector
+        try:
+            v = axis_vector(axis)
+        except ValueError:
+            return 1.0
+    else:
+        v = np.asarray(axis, float)
+        n = np.linalg.norm(v)
+        if not np.isfinite(n) or n == 0:
+            return 1.0
+        v = v / n
+    w = float(np.max(np.abs(v)))
+    return 1.0 / w if w > 0 else 1.0
+
+
+def max_gradient_for_tau(tau_us: float, g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_PER_S,
+                         axis=None) -> float:
+    """Maximum achievable gradient norm (mT/m) for a rise time tau_us (us) on `axis` (see `axis_factor`):
+    min(slew_max * tau, g_max) per channel, times axis_factor(axis)."""
+    return min(slew_max * tau_us / 1000.0, g_max) * axis_factor(axis)
+
+
+def max_gradient_all_axes(g_max=MAX_GRADIENT_MT_PER_M, axes=()) -> float:
+    """Largest plateau limit among `axes` (for the y range of figures with several axes)."""
+    return g_max * max([axis_factor(a) for a in axes] or [1.0])
 
 
 def sigmoid(x, threshold, slope):

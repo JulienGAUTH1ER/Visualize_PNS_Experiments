@@ -1,8 +1,9 @@
 """Line combination BETWEEN SUBJECTS: predict the threshold line of a combined axis (X+Y, ...) of a target subject from
 the reference subject's line on that combined axis, using how the two subjects differ on the single axes X, Y, Z.
 
-Each subject x axis has a least-squares straight line through its session thresholds, written in the Weiss / Lapicque
-form used everywhere in the project (`hardware.rheobase_chronaxie`):
+Each subject x axis has a straight threshold line, fitted on the subject's 0/1 pulses of every rise time when the
+pulses are given (`pulse_lines`, profile intervals on R and c), otherwise the least-squares line through its session
+thresholds, written in the Weiss / Lapicque form used everywhere in the project (`hardware.rheobase_chronaxie`):
 
     G50(tau) = a + b * tau = R * (1 + tau / c),   R = a  (rheobase, mT/m),   c = a / b  (chronaxie, us)
 
@@ -71,7 +72,8 @@ def line_combination_options(raw: dict | None) -> dict:
 
 
 LINE_COLUMNS = ["subject", "axis", "n_rise_times", "rise_times_us", "tau_min_us", "tau_max_us", "intercept_mTm", "slope_mTm_per_us",
-                "rheobase_mTm", "chronaxie_us", "status"]
+                "rheobase_mTm", "chronaxie_us", "status", "method", "n_pulses", "rheobase_lo", "rheobase_hi",
+                "chronaxie_lo", "chronaxie_hi", "note"]
 
 
 # ------------------------------------------------------------------ lines
@@ -86,7 +88,8 @@ def line_parameters(tau_us, g_mTm) -> dict:
     out = dict(n_rise_times=int(len(u)), rise_times_us=" ".join(f"{v:g}" for v in u),
                tau_min_us=float(u.min()) if len(u) else np.nan, tau_max_us=float(u.max()) if len(u) else np.nan,
                intercept_mTm=np.nan, slope_mTm_per_us=np.nan, rheobase_mTm=np.nan, chronaxie_us=np.nan,
-               status="too_few_rise_times")
+               status="too_few_rise_times", method="thresholds_ols", n_pulses=np.nan, rheobase_lo=np.nan,
+               rheobase_hi=np.nan, chronaxie_lo=np.nan, chronaxie_hi=np.nan, note="")
     fit = straight_line(tau, g)
     if fit is None:
         return out
@@ -234,8 +237,12 @@ def rule_errors(thr: pd.DataFrame, lines: pd.DataFrame, ratios: pd.DataFrame, pa
 
 
 # ------------------------------------------------------------------ entry point
-def line_combination_analysis(sessions: pd.DataFrame, opt: dict | None = None, subjects=None) -> dict:
+def line_combination_analysis(sessions: pd.DataFrame, opt: dict | None = None, subjects=None, pulses=None,
+                              lines=None) -> dict:
     """Whole method on the individual sessions (output of `subject_curves.fit_all_sessions`), WITHOUT bootstrap.
+    Subject lines: `lines` (precomputed `pulse_lines.pulse_subject_lines`), else fitted on `pulses` (0/1 pulses,
+    profile intervals on R and c), else least squares through the session thresholds. The prediction error is always
+    measured against the session thresholds of the target.
     Returns dict(thresholds, pairs, lines, ratios, errors, predictions, summary, unusable, targets)."""
     opt = dict(DEFAULT_OPTIONS, **(opt or {}))
     targets = tuple(opt["targets"])
@@ -250,7 +257,16 @@ def line_combination_analysis(sessions: pd.DataFrame, opt: dict | None = None, s
         thr = thr[thr["subject"].isin(list(subjects))]
         unusable = unusable[unusable["subject"].isin(list(subjects))]
     pairs = reference_pairs(subjects if subjects is not None else thr["subject"].unique(), opt["reference"])
-    lines = subject_lines(thr, axes)
+    if lines is None and pulses is not None:
+        from .pulse_lines import pulse_subject_lines
+        lines = pulse_subject_lines(pulses, axes, subjects)
+    if lines is None:
+        lines = subject_lines(thr, axes)
+    else:
+        lines = lines[lines["axis"].isin(axes)]
+        if subjects is not None:
+            lines = lines[lines["subject"].isin(list(subjects))]
+        lines = lines.reset_index(drop=True)
     ratios = line_ratios(lines, pairs)
     errors, preds = rule_errors(thr, lines, ratios, pairs, targets)
     return dict(thresholds=thr, pairs=pairs, lines=lines, ratios=ratios, errors=errors, predictions=preds,
@@ -258,6 +274,19 @@ def line_combination_analysis(sessions: pd.DataFrame, opt: dict | None = None, s
 
 
 # ------------------------------------------------------------------ readable tables
+def _ci(lo, hi, digits) -> str:
+    f = lambda v: f"{v:.{digits}f}" if np.isfinite(v) else "open"
+    return f" [{f(lo)}, {f(hi)}]" if np.isfinite(lo) or np.isfinite(hi) else ""
+
+
+def line_cell(r) -> str:
+    """'R 29.8 [27.0, 32.6], c 118 [103, 134] (4)': rheobase (mT/m), chronaxie (us), 95 % interval when known
+    ('open' = not bounded by the data on that side), number of rise times."""
+    get = lambda k: float(r[k]) if k in r and r[k] is not None and r[k] == r[k] else np.nan
+    return (f"R {r['rheobase_mTm']:.1f}{_ci(get('rheobase_lo'), get('rheobase_hi'), 1)}, "
+            f"c {r['chronaxie_us']:.0f}{_ci(get('chronaxie_lo'), get('chronaxie_hi'), 0)} ({r['n_rise_times']})")
+
+
 def _pair_label(ref, tgt) -> str:
     return f"{ref} -> {tgt}"
 
@@ -272,8 +301,7 @@ def readable_tables(result: dict) -> dict:
     ln, ra, e = result["lines"], result["ratios"], result["errors"]
     axes = [a for a in SINGLE_AXES + tuple(result.get("targets", ())) if len(ln) and a in set(ln["axis"])]
     if len(ln):
-        cell = [f"R {r['rheobase_mTm']:.1f}, c {r['chronaxie_us']:.0f} ({r['n_rise_times']})" if r["status"] == "ok"
-                else r["status"].replace("_", " ") for _, r in ln.iterrows()]
+        cell = [line_cell(r) if r["status"] == "ok" else r["status"].replace("_", " ") for _, r in ln.iterrows()]
         t = ln.assign(cell=cell).pivot(index="subject", columns="axis", values="cell").reindex(columns=axes)
         out["lines"] = t.reset_index().rename(columns={"subject": "Subject"})
         out["lines"].columns.name = None

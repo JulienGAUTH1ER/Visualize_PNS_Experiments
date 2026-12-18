@@ -19,6 +19,15 @@ class TestHardwareConfig(unittest.TestCase):
         self.assertEqual(H.x_axis_max([100]), 300.0)
         self.assertEqual(H.x_axis_max([]), 300.0)
 
+    def test_combined_axis_limit(self):
+        """Limits apply per channel; the gradient shown is the norm of [Gx Gy Gz] -> x sqrt(n) on n equal channels."""
+        for axis, f in (("X", 1.0), ("X+Y", 2 ** 0.5), ("Y-Z", 2 ** 0.5), ("X+Y+Z", 3 ** 0.5), ("X shift_20mm", 1.0),
+                        (None, 1.0), ((1, 1, 0), 2 ** 0.5), ("unknown", 1.0)):
+            self.assertAlmostEqual(H.axis_factor(axis), f, msg=str(axis))
+        self.assertAlmostEqual(H.max_gradient_for_tau(1000, 200, 900, "X+Y"), 200 * 2 ** 0.5)   # plateau
+        self.assertAlmostEqual(H.max_gradient_for_tau(100, 200, 900, "X+Y+Z"), 90 * 3 ** 0.5)   # slew
+        self.assertAlmostEqual(H.max_gradient_all_axes(200, ["X", "X+Y+Z"]), 200 * 3 ** 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,6 +11,8 @@
    interval for Berkeley from a bootstrap over the Berkeley subjects (subjects resampled with replacement, mean line
    recomputed): rheobase R = a, chronaxie c = a / b, and the mean-line value at each of our rise times inside the
    Berkeley rise times. Our side has too few subjects for a bootstrap: point values only.
+Berkeley gives thresholds only, so BOTH sides use the least-squares line through the session thresholds here (ours:
+ok -> G50, separated -> bracket midpoint), not the pulse-level lines used elsewhere for our data (`pulse_lines`).
 """
 from __future__ import annotations
 

@@ -84,17 +84,7 @@ def _line_view(ds: Dataset, sel, v):
     if "mean" in (v.get("show") or ()):
         r["mean"] = ds.mean_threshold(sel)
         add_mean_threshold_lines(fig, r["mean"], fig.layout.xaxis.range[1])
-    if v.get("sim_models") or v.get("sim_mean"):
-        r["sim"] = ds.simulation_min(sel.axis, v.get("sim_models") or [])
-        add_simulations(fig, r["sim"], ds.simulation_models())
-        tops = [d["G_min_mTm"].max() for d in r["sim"].values() if len(d)]
-        if v.get("sim_mean"):
-            r["sim_mean"] = ds.simulation_mean(sel.axis)
-            add_simulation_mean(fig, r["sim_mean"])
-            tops += [r["sim_mean"]["G_mean_mTm"].max()] if len(r["sim_mean"]) else []
-        top = max(tops or [0.0])
-        if top * 1.05 > fig.layout.yaxis.range[1]:                  # simulated thresholds above the figure: show them
-            fig.update_yaxes(range=[0, top * 1.05])
+    r.update(_add_sim_overlay(fig, ds, sel.axis, v))
     if v.get("berk_show"):
         r["berk"] = ds.berkeley_analysis(sel.axis, v.get("sexes"), v.get("age_range"))
         if r["berk"] is not None:
@@ -148,12 +138,37 @@ def _scale(ds: Dataset, sel, v):
                 forced_pool=forced)
 
 
-def _subjects_view(ds: Dataset, sel, v):
+def _add_sim_overlay(fig, ds: Dataset, axis: str, v) -> dict:
+    """Simulation overlay of the Display box (lowest threshold per ticked body model, mean of the models), shared by
+    the Threshold line and Subjects tabs; the y range grows to show it. Returns {"sim": ..., "sim_mean": ...} (only
+    the keys that were asked for)."""
+    r = {}
+    if not (v.get("sim_models") or v.get("sim_mean")):
+        return r
+    r["sim"] = ds.simulation_min(axis, v.get("sim_models") or [])
+    add_simulations(fig, r["sim"], ds.simulation_models())
+    tops = [d["G_min_mTm"].max() for d in r["sim"].values() if len(d)]
+    if v.get("sim_mean"):
+        r["sim_mean"] = ds.simulation_mean(axis)
+        add_simulation_mean(fig, r["sim_mean"])
+        tops += [r["sim_mean"]["G_mean_mTm"].max()] if len(r["sim_mean"]) else []
+    top = max(tops or [0.0])
+    if top * 1.05 > fig.layout.yaxis.range[1]:                  # simulated thresholds above the figure: show them
+        fig.update_yaxes(range=[0, top * 1.05])
+    return r
+
+
+def _subjects_view(ds: Dataset, sel, v, extra: dict | None = None):
+    """(subject-lines figure, 0/1 curves of the highlighted subject or None, per-subject parameters). `extra`, if
+    given, receives the simulation overlay data ({"sim", "sim_mean"})."""
     sc, sp = ds.subject_lines(sel)
     d = ds.df(sel)
     hi = v.get("subj_view") if v.get("subj_view") in sel.subjects else None
     fig = subject_lines_figure(d, sc, ds.hw, sel.axis, methods=v.get("methods") or (), highlight=hi,
                                show=v.get("show") or ())
+    sim = _add_sim_overlay(fig, ds, sel.axis, v)
+    if extra is not None:
+        extra.update(sim)
     if v.get("berk_show"):                       # Berkeley overlay (points / subject lines / mean), same as Threshold line
         an = ds.berkeley_analysis(sel.axis, v.get("sexes"), v.get("age_range"))
         if an is not None:
@@ -163,7 +178,7 @@ def _subjects_view(ds: Dataset, sel, v):
     if hi:
         ses = ds.sessions(sel.axis)
         fig2 = subject_curves_figure(d[d["subject"] == hi], ses[ses["subject"] == hi], ds.hw,
-                                     title=f"{hi} - axis {sel.axis}: individual 0/1 curves")
+                                     title=f"{hi} - axis {sel.axis}: individual 0/1 curves", axis=sel.axis)
     return fig, fig2, sp
 
 
@@ -185,8 +200,10 @@ def _axes_children(ds, v):
     fig, an, sc, subs, axes = _axes_view(ds, v)
     if not axes:
         return [html.Div("Pick the axes to show in the axis menu.")]
-    notes = [f"{len(subs)} subject(s): {', '.join(subs)}. Thresholds: ok -> G50, separated -> middle of [highest No, "
-             "lowest Yes]; no stimulation -> triangle at the largest gradient tested (not in the lines)."]
+    notes = [f"{len(subs)} subject(s): {', '.join(subs)}. Lines: fitted on each subject's 0/1 pulses (all rise times, "
+             "Firth logistic model), 95 % profile intervals on R and c in the table below. Points shown: ok -> G50, "
+             "separated -> middle of [highest No, lowest Yes] (display only, not used by the lines); no stimulation -> "
+             "triangle at the largest gradient tested (its pulses are in the lines)."]
     if "alpha" in (v.get("cmp_show") or []):
         if not v.get("scale_ref"):
             notes.append("α × simulation: choose a reference under “Scale factor α” (Display).")
@@ -203,7 +220,25 @@ def _axes_children(ds, v):
     bad = [r["axis"] for _, r in m.iterrows() if np.isfinite(r["slope_mTm_per_us"]) and r["slope_mTm_per_us"] <= 0]
     if bad:
         notes.append("Mean line with a slope ≤ 0 (not physiological, look at the subject lines): " + ", ".join(bad))
-    return [_notes(notes, "#374151"), _graph(fig), html.H4("Mean threshold line per axis", style=H), _table(tab, 15)]
+    return [_notes(notes, "#374151"), _graph(fig), html.H4("Mean threshold line per axis", style=H), _table(tab, 15),
+            html.H4("Threshold line of each subject (fitted on the pulses, 95 % profile intervals)", style=H),
+            _table(_line_table(an["lines"]), 15, True)]
+
+
+def _line_table(lines: pd.DataFrame) -> pd.DataFrame:
+    """Subject lines with the 95 % intervals of R and c ('open' = not bounded by the data on that side)."""
+    if not len(lines):
+        return pd.DataFrame(columns=["subject", "axis", "status"])
+    ci = lambda lo, hi, d: "" if not (np.isfinite(lo) or np.isfinite(hi)) else \
+        "[" + ", ".join(f"{v:.{d}f}" if np.isfinite(v) else "open" for v in (lo, hi)) + "]"
+    f = lambda c: pd.to_numeric(lines[c], errors="coerce") if c in lines else pd.Series(np.nan, index=lines.index)
+    return pd.DataFrame(dict(subject=lines["subject"], axis=lines["axis"], rise_times_us=lines["rise_times_us"],
+                             n_pulses=lines["n_pulses"] if "n_pulses" in lines else "",
+                             rheobase_mTm=f("rheobase_mTm").round(1),
+                             rheobase_95CI=[ci(a, b, 1) for a, b in zip(f("rheobase_lo"), f("rheobase_hi"))],
+                             chronaxie_us=f("chronaxie_us").round(0),
+                             chronaxie_95CI=[ci(a, b, 0) for a, b in zip(f("chronaxie_lo"), f("chronaxie_hi"))],
+                             slope_mTm_per_us=f("slope_mTm_per_us").round(4), status=lines["status"]))
 
 
 def _graph(fig):
@@ -296,7 +331,8 @@ def _berk_compare_children(c) -> list:
     from ..berkeley_compare import EQUATIONS
     eq = html.Ul([html.Li([html.B(n + ": "), html.Code(e)]) for n, e in EQUATIONS],
                  style={"fontSize": "13px", "margin": "4px 0"})
-    notes = ["Our thresholds: status ok (G50) and separated (middle of [highest No, lowest Yes]). Berkeley lines are only "
+    notes = ["Same method on both sides (Berkeley has thresholds only): lines = least squares through the session "
+             "thresholds; ours: status ok (G50) and separated (middle of [highest No, lowest Yes]). Berkeley lines are only "
              "evaluated at rise times they were measured at (no extrapolation); a percentile needs at least 5 lines.",
              "Binomial test: points treated as independent, although several come from the same subject (optimistic).",
              "Our side has too few subjects for a bootstrap: point values only."]
@@ -321,13 +357,14 @@ def _berk_compare_children(c) -> list:
 def _berk_children(an, axis: str, berk_axes) -> list:
     """Berkeley lines under the figure: equations, mean line, each subject's line, No_PNS per rise time."""
     from ..berkeley import BAND_EQUATION
-    from ..mean_lines import MEAN_EQUATIONS
+    from ..mean_lines import MEAN_EQUATIONS_THRESHOLDS as MEAN_EQUATIONS     # Berkeley: thresholds only, no pulses
     if an is None:
         return [html.H4("Berkeley data", style=H),
                 _notes([f"No Berkeley data on axis {axis} (Berkeley axes: {', '.join(berk_axes) or 'none'})."], "#374151")]
     mean, lines = an["mean"], an["lines"]
     notes = [f"Berkeley subjects after the sex / age filters: {len(an['subjects'])} (the subject filter applies to our "
-             "subjects only). Same method as our threshold lines: thresholds = Berkeley values; No_PNS = censored "
+             "subjects only). Berkeley gives thresholds only (no pulses): each line is the least-squares line through the "
+             "subject's thresholds (ours are fitted on the pulses); No_PNS = censored "
              "(drawn at the highest gradient reachable, min(slew × τ, G_max), never fitted).",
              "Subject lines are drawn over their measured rise times only.",
              BAND_EQUATION.format(n=3) + "."]
@@ -456,25 +493,29 @@ def _mean_children(m: dict) -> list:
     """Equations, mean line and subjects' lines under the threshold-line figure (option “mean threshold line”)."""
     from ..mean_lines import MEAN_EQUATIONS
     mean, lines = m["mean"], m["lines"]
-    notes = ["Thresholds used: status ok (G50) and separated (middle of [highest No, lowest Yes]); no_stimulation is "
-             "censored (not fitted). Mean line solid where every subject's line was measured, dashed elsewhere."]
+    notes = ["Subject lines fitted on the 0/1 pulses of every rise time (sessions without stimulation included; no "
+             "bracket midpoint needed); 95 % profile-likelihood intervals on R and c. Mean line solid where every "
+             "subject's line was measured, dashed elsewhere."]
     if len(mean):
         r = mean.iloc[0]
         if r["status"] == "too_few_lines":
-            notes.append("No mean line: fewer than 2 subjects have a line (≥ 2 rise times with a threshold) on this axis.")
+            notes.append("No mean line: fewer than 2 subjects have a line (pulses at ≥ 2 rise times) on this axis.")
         if r["subjects_without_line"]:
-            notes.append(f"Without a line (fewer than 2 rise times with a threshold), not in the mean: {r['subjects_without_line']}.")
+            notes.append(f"Without a line (pulses at < 2 rise times, or no stimulation at all), not in the mean: "
+                         f"{r['subjects_without_line']}.")
     eq = html.Ul([html.Li([html.B(n + ": "), html.Code(e)]) for n, e in MEAN_EQUATIONS],
                  style={"fontSize": "13px", "margin": "4px 0"})
-    lt = lines[["subject", "rise_times_us", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us", "status"]].copy()
     mt = mean.assign(subject="mean")[["subject", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us", "n_subjects",
                                       "tau_min_us", "tau_max_us", "status"]]
     return [html.H4("Mean threshold line of the subjects", style=H), html.Div("Equations used", style={"fontWeight": 600}),
-            eq, _notes(notes, "#374151"), _table(pd.concat([mt, lt], ignore_index=True).round(3))]
+            eq, _notes(notes, "#374151"), _table(mt.round(3)),
+            html.Div("Line of each subject (95 % profile intervals; open = not bounded by the data)",
+                     style={"fontWeight": 600, "marginTop": "6px"}), _table(_line_table(lines))]
 
 
 def _subjects_children(ds, sel, v):
-    fig, fig2, sp = _subjects_view(ds, sel, v)
+    sim = {}
+    fig, fig2, sp = _subjects_view(ds, sel, v, sim)
     note = []
     if not sel.mixed and "mixed" in (v.get("methods") or ()):
         note.append("Solid (mixed-model) lines need “Mixed model” in the model options; only separate fits are drawn now.")
@@ -489,6 +530,8 @@ def _subjects_children(ds, sel, v):
     cols = [c for c in ["subject", "method", "status", "n_pulses", "n_taus", "dG_min_mTm", "dG_min_se", "SR_min_Tms",
                         "SR_min_se", "flags"] if c in sp.columns]
     out += [html.H4("Per-subject line parameters", style=H), _table(sp[cols].round(2), 10, True)]
+    if "sim" in sim:
+        out += _sim_children(sim["sim"], sel.axis, sim.get("sim_mean"), "sim_mean" in sim)
     return out
 
 
@@ -525,18 +568,22 @@ def _mpl_export(ds: Dataset, sel, v, ext):
             berk = ds.berkeley_analysis(sel.axis, v.get("sexes"), v.get("age_range")) if v.get("berk_show") else None
             plots.plot_axis_line(r["df"], r["curve"], r["params"], ses[ses["subject"].isin(sel.subjects)], out,
                                  mean=mean, sim=sim, sim_mean=sim_mean, sim_scaled=scaled,
-                                 berkeley=(berk, v["berk_show"]) if berk is not None else None, **ds.hw)
+                                 berkeley=(berk, v["berk_show"]) if berk is not None else None, axis=sel.axis,
+                                 **ds.hw)
             name = f"axis_{_safe(sel.axis)}_line"
         elif tab == "subjects" and subj in sel.subjects:
             ses = ds.sessions(sel.axis)
             d = ds.df(sel)
             plots.plot_subject_curves(d[d["subject"] == subj], ses[ses["subject"] == subj], out,
-                                      title=f"{subj} - axis {sel.axis}: individual 0/1 curves", **ds.hw)
+                                      title=f"{subj} - axis {sel.axis}: individual 0/1 curves", axis=sel.axis,
+                                      **ds.hw)
             name = f"curves_{_safe(subj)}_{_safe(sel.axis)}"
         elif tab == "subjects":
             sc, _ = ds.subject_lines(sel)
             berk = ds.berkeley_analysis(sel.axis, v.get("sexes"), v.get("age_range")) if v.get("berk_show") else None
-            plots.plot_subject_lines(ds.df(sel), sc, out, sel.axis,
+            sim = ds.simulation_min(sel.axis, v.get("sim_models")) if v.get("sim_models") else None
+            sim_mean = ds.simulation_mean(sel.axis) if v.get("sim_mean") else None
+            plots.plot_subject_lines(ds.df(sel), sc, out, sel.axis, sim=sim, sim_mean=sim_mean,
                                      berkeley=(berk, v["berk_show"]) if berk is not None else None, **ds.hw)
             name = f"axis_{_safe(sel.axis)}_subject_lines"
         else:
@@ -635,7 +682,7 @@ def create_app(cfg) -> Dash:
                                                                                   {"label": " separate", "value": "separate"}],
                                                            value=["mixed", "separate"], inline=True)),
                   lab("Subject view (highlight + 0/1 curves)", dcc.Dropdown(id="subj_view", placeholder="none")),
-                  lab("Simulations (lowest threshold, Threshold line tab)",
+                  lab("Simulations (lowest threshold, Threshold line and Subjects tabs)",
                       dcc.Checklist(id="sim_models", options=ds.simulation_models(), value=[], inline=True)),
                   dcc.Checklist(id="sim_mean", value=[],
                                 options=[{"label": " mean of the models (" + " + ".join(ds.simulation_models()) + ")",

@@ -13,8 +13,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from .hardware import (MAX_GRADIENT_MT_PER_M, MAX_SLEW_T_PER_M_PER_S, max_gradient_for_tau, x_axis_max,
-                       rheobase_chronaxie, sigmoid)
+from .hardware import (MAX_GRADIENT_MT_PER_M, MAX_SLEW_T_PER_M_PER_S, axis_factor, max_gradient_all_axes,
+                       max_gradient_for_tau, x_axis_max, rheobase_chronaxie, sigmoid)
 from .subject_curves import psychometric
 
 STIM, NOSTIM = "red", "green"                    # same colours as the experiment GUI
@@ -27,23 +27,41 @@ plt.rcParams.update({"font.size": 10, "axes.spines.top": False, "axes.spines.rig
                      "grid.linewidth": 0.8, "figure.dpi": 100, "savefig.dpi": 160, "legend.frameon": False})
 
 
-def _reachable_polygon(ax, x_max_us, g_max, slew_max):
-    """Grey zone G <= max_gradient_for_tau(tau) (reachable); the rest of the plane stays white."""
+LIMIT_COL = "#9ca3af"
+
+
+def _reachable_polygon(ax, x_max_us, g_max, slew_max, axes=None):
+    """Grey zone G <= max_gradient_for_tau(tau, axis) (reachable); the rest of the plane stays white.
+    `axes` = one axis name or several (figures with several axes): the limit of the gradient norm depends on the axis
+    (x sqrt 2 on X+Y, see hardware.axis_factor). With several limits, the grey zone is the largest one and the
+    smaller ones are drawn as dashed grey lines."""
+    names = [axes] if axes is None or isinstance(axes, str) else list(axes)
+    groups = {}                                        # factor -> axis names sharing that limit
+    for a in names:
+        groups.setdefault(round(axis_factor(a), 9), []).append(a)
     t = np.linspace(0, x_max_us, 400)
-    gmax = np.array([max_gradient_for_tau(v, g_max, slew_max) for v in t])
-    ax.fill_between(t, 0, gmax, color=REACH, lw=0, zorder=0, label="reachable (hardware limit)")
+    base = np.array([max_gradient_for_tau(v, g_max, slew_max) for v in t])
+    top = max(groups)
+    lab = "reachable (hardware limit)" if len(groups) == 1 else \
+        f"reachable (hardware limit {', '.join(groups[top])})"
+    ax.fill_between(t, 0, base * top, color=REACH, lw=0, zorder=0, label=lab)
+    for f in sorted(groups, reverse=True)[1:]:
+        ax.plot(t, base * f, color=LIMIT_COL, lw=1.2, ls=(0, (5, 3)), zorder=0.5,
+                label=f"hardware limit {', '.join(groups[f])}")
 
 
 def plot_axis_line(df_axis, curve, params, sessions, out, title=None,
                    g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_PER_S, mean=None, sim=None,
-                   sim_mean=None, sim_scaled=None, berkeley=None):
+                   sim_mean=None, sim_scaled=None, berkeley=None, axis=None):
     """Strength-duration plot of one axis: G vs rise time. Pulses red/green, model line + band,
     per-session G50 (blue points, with their 95% interval). `mean` (optional, `mean_lines.mean_threshold_analysis` of
-    this axis): the subjects' threshold lines (dotted) and their mean line (black) are added."""
+    this axis): the subjects' threshold lines (dotted) and their mean line (black) are added. `axis` (default
+    params['axis']) sets the hardware limit of the gradient norm."""
+    axis = axis if axis is not None else params.get("axis")
     fig, ax = plt.subplots(figsize=(8.4, 5.8))     # legend outside, on the right
     x_max = x_axis_max(df_axis["tau_us"])                  # measured range + margin (config display)
-    y_max = g_max * 1.2
-    _reachable_polygon(ax, x_max, g_max, slew_max)
+    y_max = max_gradient_all_axes(g_max, [axis]) * 1.2
+    _reachable_polygon(ax, x_max, g_max, slew_max, axis)
     tau_us = curve["tau_ms"] * 1000
     if curve["g50"].notna().any():
         has_boot = "boot_lo" in curve and curve["boot_lo"].notna().any()
@@ -75,15 +93,7 @@ def plot_axis_line(df_axis, curve, params, sessions, out, title=None,
         head += "\nline not identifiable (single rise time)"
     if mean is not None:
         _mean_overlay(ax, mean, x_max)
-    for i, (m, d) in enumerate((sim or {}).items()):           # lowest simulated threshold per body model
-        if d is not None and len(d):
-            ax.plot(d["tau_us"], d["G_min_mTm"], color=SIM_COLOURS[i % len(SIM_COLOURS)], lw=2.4, ls="-.", zorder=6,
-                    label=f"simulation {m}: lowest threshold")
-            y_max = max(y_max, float(d["G_min_mTm"].max()) * 1.05)
-    if sim_mean is not None and len(sim_mean):                 # mean of the models' lowest thresholds
-        ax.plot(sim_mean["tau_us"], sim_mean["G_mean_mTm"], color="#374151", lw=3.2, ls="-.", zorder=6,
-                label=f"simulation mean of {int(sim_mean['n_models'].iloc[0])} models")
-        y_max = max(y_max, float(sim_mean["G_mean_mTm"].max()) * 1.05)
+    y_max = _sim_overlay(ax, sim, sim_mean, y_max)
     if berkeley is not None:                                   # (analysis, show) of gui.state.berkeley_analysis
         _berkeley_overlay(ax, berkeley[0], set(berkeley[1] or ()), x_max)
     if sim_scaled is not None:                                 # (curve alpha x G_sim, label) or a list of them
@@ -100,7 +110,7 @@ def plot_axis_line(df_axis, curve, params, sessions, out, title=None,
 
 
 def plot_subject_curves(d_subject, sessions, out, title=None,
-                        g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_PER_S):
+                        g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_PER_S, axis=None):
     """One panel per rise time, like the experiment GUI's threshold plot: pulses at P=1 (red) and
     P=0 (green), blue sigmoid, orange vertical threshold line (white background). Added: the
     G50 95% interval (orange segment at P=0.5) and the encoding bracket for separated sessions."""
@@ -111,7 +121,7 @@ def plot_subject_curves(d_subject, sessions, out, title=None,
     fig, axes = plt.subplots(rows, cols, figsize=(3.7 * cols, 3.1 * rows + 0.7), sharey=True, squeeze=False)
     for ax, (_, r) in zip(axes.ravel(), sess.iterrows()):
         d = d_subject[d_subject["tau_us"] == r["tau_us"]]
-        gm = max_gradient_for_tau(r["tau_us"], g_max, slew_max)
+        gm = max_gradient_for_tau(r["tau_us"], g_max, slew_max, axis)
         x_max = gm * 1.2
         yes = d["stimulated"].to_numpy() == 1
         ax.scatter(d["gradient_mTm"][yes], np.ones(yes.sum()), s=28, color=STIM, zorder=4)
@@ -144,14 +154,30 @@ def plot_subject_curves(d_subject, sessions, out, title=None,
     fig.tight_layout(); fig.savefig(out); plt.close(fig)
 
 
+def _sim_overlay(ax, sim, sim_mean, y_max):
+    """Lowest simulated threshold per body model (`sim` = {model: simulations.simulation_min}) and their mean
+    (`sim_mean` = simulations.simulation_mean), dash-dot. Returns y_max raised to show them."""
+    for i, (m, d) in enumerate((sim or {}).items()):           # lowest simulated threshold per body model
+        if d is not None and len(d):
+            ax.plot(d["tau_us"], d["G_min_mTm"], color=SIM_COLOURS[i % len(SIM_COLOURS)], lw=2.4, ls="-.", zorder=6,
+                    label=f"simulation {m}: lowest threshold")
+            y_max = max(y_max, float(d["G_min_mTm"].max()) * 1.05)
+    if sim_mean is not None and len(sim_mean):                 # mean of the models' lowest thresholds
+        ax.plot(sim_mean["tau_us"], sim_mean["G_mean_mTm"], color="#374151", lw=3.2, ls="-.", zorder=6,
+                label=f"simulation mean of {int(sim_mean['n_models'].iloc[0])} models")
+        y_max = max(y_max, float(sim_mean["G_mean_mTm"].max()) * 1.05)
+    return y_max
+
+
 def plot_subject_lines(df_axis, sub_curves, out, axis, g_max=MAX_GRADIENT_MT_PER_M,
-                       slew_max=MAX_SLEW_T_PER_M_PER_S, berkeley=None):
+                       slew_max=MAX_SLEW_T_PER_M_PER_S, berkeley=None, sim=None, sim_mean=None):
     """Threshold line of every subject (colour per subject), pulses red/green behind. `berkeley` = (analysis, show)
-    of gui.state.berkeley_analysis: Berkeley overlay as on the threshold-line figure."""
+    of gui.state.berkeley_analysis: Berkeley overlay as on the threshold-line figure. `sim` / `sim_mean`: lowest
+    simulated threshold per body model and their mean, as on the threshold-line figure."""
     fig, ax = plt.subplots(figsize=(8.4, 5.8))     # legend outside, on the right
     x_max = x_axis_max(df_axis["tau_us"])                  # measured range + margin (config display)
-    y_max = g_max * 1.2
-    _reachable_polygon(ax, x_max, g_max, slew_max)
+    y_max = max_gradient_all_axes(g_max, [axis]) * 1.2
+    _reachable_polygon(ax, x_max, g_max, slew_max, axis)
     yes = df_axis["stimulated"].to_numpy() == 1
     ax.scatter(df_axis["tau_us"][yes], df_axis["gradient_mTm"][yes], s=14, color=STIM, alpha=0.7, zorder=4)
     ax.scatter(df_axis["tau_us"][~yes], df_axis["gradient_mTm"][~yes], s=14, color=NOSTIM, alpha=0.7, zorder=4)
@@ -163,6 +189,7 @@ def plot_subject_lines(df_axis, sub_curves, out, axis, g_max=MAX_GRADIENT_MT_PER
             col = LINE if n_sub <= 1 else cmap(i % 10)
             ax.plot(g["tau_ms"] * 1000, g["g50"], color=col, lw=1.8, ls=ls, zorder=3,
                     label=f"line per subject ({method})" if i == 0 else None)
+    y_max = _sim_overlay(ax, sim, sim_mean, y_max)
     if berkeley is not None:
         _berkeley_overlay(ax, berkeley[0], set(berkeley[1] or ()), x_max)
     ax.set_xlim(0, x_max); ax.set_ylim(0, y_max)
@@ -261,7 +288,7 @@ def plot_thresholds_all_axes(thr, censored, lines, out, axes, title="", x_max=No
     dashed beyond). Legend: axis, rheobase R and chronaxie c of the line."""
     x_max = x_max or x_axis_max(list(thr["tau_us"]) + list(censored["tau_us"]))
     fig, ax = plt.subplots(figsize=figsize)
-    _reachable_polygon(ax, x_max, g_max, slew_max)
+    _reachable_polygon(ax, x_max, g_max, slew_max, axes)
     for i, a in enumerate(axes):
         col = _axis_colour(a, i)
         t = thr[thr["axis"] == a] if len(thr) else thr
@@ -291,7 +318,7 @@ def plot_thresholds_all_axes(thr, censored, lines, out, axes, title="", x_max=No
                      title_fontsize=9, alignment="left")
     ax.add_artist(leg1)
     leg2 = ax.legend(handles=h, loc="lower left", bbox_to_anchor=(1.01, 0.0), fontsize=8.5)
-    ax.set_xlim(0, x_max); ax.set_ylim(0, g_max * 1.05)
+    ax.set_xlim(0, x_max); ax.set_ylim(0, max_gradient_all_axes(g_max, axes) * 1.05)
     ax.set_xlabel("rise time τ (µs)"); ax.set_ylabel("gradient amplitude (mT/m)")
     if title:
         ax.set_title(title, loc="left", fontsize=11)
@@ -304,7 +331,7 @@ def plot_mean_lines_all_axes(mean, out, axes, title="", x_max=None, g_max=MAX_GR
     measured, dashed beyond. Axes without a mean line (< 2 subject lines) are listed in the legend."""
     x_max = x_max or x_axis_max(mean["tau_max_us"] if len(mean) else ())
     fig, ax = plt.subplots(figsize=figsize)
-    _reachable_polygon(ax, x_max, g_max, slew_max)
+    _reachable_polygon(ax, x_max, g_max, slew_max, axes)
     for i, a in enumerate(axes):
         col = _axis_colour(a, i)
         m = mean[mean["axis"] == a] if len(mean) else mean
@@ -322,7 +349,7 @@ def plot_mean_lines_all_axes(mean, out, axes, title="", x_max=None, g_max=MAX_GR
     h = [plt.Line2D([], [], color="#6b7280", lw=2.6, label="rise times measured in every subject"),
          plt.Line2D([], [], color="#6b7280", lw=1.5, ls=(0, (4, 3)), label="line extended (display only)")]
     leg2 = ax.legend(handles=h, loc="lower left", bbox_to_anchor=(1.01, 0.0), fontsize=8.5)
-    ax.set_xlim(0, x_max); ax.set_ylim(0, g_max * 1.05)
+    ax.set_xlim(0, x_max); ax.set_ylim(0, max_gradient_all_axes(g_max, axes) * 1.05)
     ax.set_xlabel("rise time τ (µs)"); ax.set_ylabel("gradient amplitude (mT/m)")
     if title:
         ax.set_title(title, loc="left", fontsize=11)
@@ -349,7 +376,7 @@ def plot_threshold_grid(pulses, thr, censored, lines, out, axes, mean=None, titl
     sub_mark = {s_: "osD^v<>p"[i % 8] for i, s_ in enumerate(subs)}
     for k, a in enumerate(axes):
         ax = axs[k // ncols][k % ncols]
-        _reachable_polygon(ax, x_max, g_max, slew_max)
+        _reachable_polygon(ax, x_max, g_max, slew_max, a)
         d = pulses[pulses["axis"] == a] if len(pulses) else pulses
         for s_, ds in (d.groupby("subject") if len(d) else []):
             m = sub_mark[s_] if mean is not None else "o"
@@ -393,7 +420,7 @@ def plot_threshold_grid(pulses, thr, censored, lines, out, axes, mean=None, titl
                 nl = int(mr.iloc[0]["n_subjects"]) if len(mr) else 0
                 head = f"{a}:  no mean (only {nl} subject line)"
         ax.set_title(head, loc="left", fontsize=9.5)
-        ax.set_xlim(0, x_max); ax.set_ylim(0, g_max * 1.05)
+        ax.set_xlim(0, x_max); ax.set_ylim(0, max_gradient_all_axes(g_max, axes) * 1.05)   # shared y
     for k in range(n, nrows * ncols):
         axs[k // ncols][k % ncols].axis("off")
     for r_ in range(nrows):
@@ -433,7 +460,7 @@ def plot_variant(c, out, g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_
     thr, m = c["thresholds"], c["model"]
     fig, ax = plt.subplots(figsize=(8.4, 5.8))
     x_max = x_axis_max(thr["tau_us"])
-    _reachable_polygon(ax, x_max, g_max, slew_max)
+    _reachable_polygon(ax, x_max, g_max, slew_max, c["base"])
     for (axis, which), col, mk in zip(((c["base"], "base"), (c["variant"], "variant")), ("#1d4ed8", "#9333ea"),
                                       ("o", "D")):
         ok = thr[np.isfinite(thr[f"{which}_G_mTm"])]
@@ -441,7 +468,7 @@ def plot_variant(c, out, g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_
         ax.scatter(ok["tau_us"] + dx, ok[f"{which}_G_mTm"], s=60, marker=mk, color=col, zorder=5, label=f"{axis}: thresholds")
         cen = thr[thr[f"{which}_status"].str.startswith("no stimulation")]
         if len(cen):
-            ax.scatter(cen["tau_us"] + dx, [min(g_max, slew_max * t / 1000) for t in cen["tau_us"]], s=80, marker="^",
+            ax.scatter(cen["tau_us"] + dx, [max_gradient_for_tau(t, g_max, slew_max, axis) for t in cen["tau_us"]], s=80, marker="^",
                        facecolors="none", edgecolors=col, zorder=5, label=f"{axis}: no stimulation (above)")
         cv = m["curves"]
         if len(cv):
@@ -452,7 +479,7 @@ def plot_variant(c, out, g_max=MAX_GRADIENT_MT_PER_M, slew_max=MAX_SLEW_T_PER_M_
     if np.isfinite(m.get("wald_chi2", np.nan)):
         head += f"\ntest of no effect: Wald chi2 = {m['wald_chi2']:.2f}, {m['df']} df, p = {m['p_value']:.3f}"
     ax.set_title(head, loc="left", fontsize=10)
-    ax.set_xlim(0, x_max); ax.set_ylim(0, g_max * 1.2)
+    ax.set_xlim(0, x_max); ax.set_ylim(0, max_gradient_all_axes(g_max, [c["base"]]) * 1.2)
     ax.set_xlabel("rise time (µs)"); ax.set_ylabel("gradient amplitude (mT/m)")
     leg = ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=8.5)
     fig.tight_layout(); fig.savefig(out, bbox_inches="tight", bbox_extra_artists=[leg]); plt.close(fig)
@@ -467,10 +494,10 @@ def plot_axes_overlay(analysis, axes, out, show=("thresholds", "means"), scaled=
     fig, ax = plt.subplots(figsize=(8.4, 5.8))
     taus = [float(d["tau_us"].max()) for d in (thr, cen) if len(d)]
     x_max = x_axis_max(taus)
-    _reachable_polygon(ax, x_max, g_max, slew_max)
+    _reachable_polygon(ax, x_max, g_max, slew_max, axes)
     x = np.array([0.0, x_max])
     offs = np.linspace(-6, 6, len(axes)) if len(axes) > 1 else [0.0]
-    y_top = g_max * 1.1
+    y_top = max_gradient_all_axes(g_max, axes) * 1.1
     for k, a in enumerate(axes):
         col = _axis_colour(a, k)
         ax.plot([], [], color=col, lw=4, marker="o", label=a)

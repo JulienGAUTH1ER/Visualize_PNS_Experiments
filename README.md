@@ -61,6 +61,10 @@ data_root\
 * Observations are `Gradient (mT/m)`, `Tau (us)`, `Stimulation`. `Est. threshold` and `Threshold SD` (the adaptive algorithm's running
   estimates) are kept in `pulses.csv` for diagnostics only. `n/a` values are handled and reported.
 * Sessions without any stimulation are kept: they are informative (all "No").
+* **Gradient limit of the first two subjects.** Their sessions were acquired with a maximum gradient
+  of 200 mT/m on the gradient NORM for every axis, combined axes included. The hardware allows more on a combined axis
+  (200 mT/m per channel, i.e. 282.8 mT/m on X+Y and 346.4 mT/m on X+Y+Z, the limit drawn in the figures). For these two
+  subjects, a session with no stimulation on a combined axis therefore stopped at 200 mT/m, not at the hardware limit.
 
 ### Adding subjects, axes or rise times
 1. Copy the new subject folder (with its `pns_data` folder) under `Impulse_meas\`.
@@ -144,6 +148,7 @@ is never replaced by an invented number: the bracket or the censoring is reporte
   and their mean line (black, solid where every line was measured), with the equations and a table (section 11).
   **Simulations** (Display box): tick a body model to draw its lowest simulated threshold on the axis (section 12).
 * **Subjects:** line of each subject (solid = mixed, dashed = separate), highlight one subject and see its 0/1 curves per rise time.
+  The **Simulations** of the Display box are drawn here too (same curves and table as on the Threshold line tab).
 * **Model & data:** coefficients, flags, data-quality messages.
 * **Bootstrap on demand (uncertainty only, it never changes a value):** press *Compute bootstrap* (subjects are resampled, 200 replicates by default, from a few seconds to a minute).
   The result is cached for that model and those covariate values; moving a covariate afterwards falls back to the delta-method band
@@ -247,10 +252,21 @@ python -m pns_glm.cli mean-lines --axes X Y Z --subjects <s1> <s2>
 
 ## 12. Simulated thresholds
 
-Simulations are MATLAB figures `<model>_<axes>_axis.fig` (e.g. `MZygote_xy_axis.fig` -> model `MZygote`, axis `X+Y`), one
-straight threshold line per nerve segment (y in mT/m, x = rise time in `simulations.tau_unit`, **ms** by default:
-0.05 -> 50 µs, although the axis label of the figures says µs). They are read without MATLAB (`matlab_fig.py` decodes
-the objects of R2014b+ figures) and stored once as CSV:
+Simulations come in two layouts; a folder of `simulations.sources` may hold either:
+
+- **Per-sensor folders** written by the MATLAB pipeline (`influence_of_one_parameter.m`):
+  `Thresholds_<AXIS>_axis_<model>`, e.g. `Thresholds_XZ_axis_MZygote` (axis `X+Z`) or `Thresholds_X-Z_axis_FZygote`
+  (axis `X-Z`, a `-` before a negative coil weight). One file per nerve segment, `<model>_<exp>_axis_<label>.fig`, and
+  when present the matching `.mat` (struct `data`: `t_rise` in s, `AP_thresh` in T/m per channel, `axes_weights`,
+  `label`). The `.mat` is read when it exists (exact values, no unit to set), otherwise the `.fig`. Model and axis come
+  from the folder name; the `axes_weights` of a `.mat` must match it. A source may be such a folder or the folder that
+  holds them (e.g. `Data\Simulations`: every `Thresholds_*` folder inside is read, other sub-folders are ignored).
+- **Per-axis figures** `<model>_<axes>_axis.fig` (e.g. `MZygote_xy_axis.fig` -> model `MZygote`, axis `X+Y`), one
+  threshold line per nerve segment.
+
+In a `.fig`, y is in mT/m and x is the rise time in `simulations.tau_unit` (**ms** by default: 0.05 -> 50 µs). Figures
+are read without MATLAB (`matlab_fig.py` decodes the objects of R2014b+ figures). A model x axis found twice (e.g. in
+both layouts) is read from the first source only, with a warning. Everything is stored once as CSV:
 
 ```
 python -m pns_glm.cli import-simulations                     # folders in simulations.sources (config.local.yaml)
@@ -260,10 +276,11 @@ python -m pns_glm.cli import-simulations --sources <folder1> <folder2>
 The GUI compares the measurements with the **lowest simulated threshold** of each model,
 `G_sim(tau) = min over segments k of G_k(tau)` (first segment stimulated), drawn over the simulated rise times only.
 
-Gradient amplitude: the simulation drives every coil of a combined axis with weight 1 (`axes_weights = [1 1 0]` for
-X+Y, `[1 1 1]` for X+Y+Z, stored in the `.mat` files next to the figures), so a figure gives the amplitude **per
-channel**, while the measurements give the **norm** of the gradient vector. With `simulations.amplitude: per_channel`
-(default) the import converts: `G_mTm = sqrt(number of axes) * G_channel_mTm` (x1, x1.414, x1.732); the figure's value
+Gradient amplitude: the simulation drives every coil of a combined axis with weight ±1 (`axes_weights = [1 1 0]` for
+X+Y, `[1 0 -1]` for X-Z, `[1 1 1]` for X+Y+Z, stored in the `.mat` files next to the figures), so a figure gives the
+amplitude **per channel**, while the measurements give the **norm** of the gradient vector. With
+`simulations.amplitude: per_channel` (default) the import converts: `G_mTm = sqrt(number of axes) * G_channel_mTm`
+(x1, x1.414, x1.732, whatever the signs); the figure's value
 stays in the column `G_channel_mTm`. Set `amplitude: norm` for figures that already give the norm, then re-run
 `import-simulations`.
 Option **mean of the models**: arithmetic mean of these lowest thresholds over all the models (e.g. male + female),
@@ -342,7 +359,7 @@ python -m pns_glm.cli bundle C:\path\to\PNS_GUI      # --overwrite to replace it
 ```
 
 Creates a folder with the code, `config.yaml` with relative paths, `data/` (only the session `.txt` files, `subjects_info.xlsx`,
-`PNS_Martinos.xlsx`), `simulations/` (CSV + source `.fig`), `external/berkeley/` (the Berkeley threshold files, if
+`PNS_Martinos.xlsx`), `simulations/` (CSV + source `.fig` / `Thresholds_*` folders), `external/berkeley/` (the Berkeley threshold files, if
 present; flagged in `README_GUI.txt`), `environment.yml` and two launchers: `setup_env.bat` (creates
 the conda environment once) and `run_gui.bat` (starts the GUI and opens the browser). It contains participant data:
 keep it on secured storage.

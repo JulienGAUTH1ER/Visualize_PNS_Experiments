@@ -6,7 +6,8 @@ import numpy as np
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from ..hardware import max_gradient_for_tau, rheobase_chronaxie, sigmoid, x_axis_max
+from ..hardware import (axis_factor, max_gradient_all_axes, max_gradient_for_tau, rheobase_chronaxie, sigmoid,
+                        x_axis_max)
 
 STIM, NOSTIM, LINE, THRESH, REACH = "red", "green", "#1565c0", "#ff8c00", "#e5e5e5"
 PALETTE = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
@@ -22,11 +23,22 @@ def message_figure(text: str) -> go.Figure:
     return fig
 
 
-def _reach(fig, x_max, g_max, slew_max):
+def _reach(fig, x_max, g_max, slew_max, axes=None):
+    """Grey reachable zone; `axes` = one axis name or several: the limit of the gradient norm depends on the axis
+    (x sqrt 2 on X+Y, see hardware.axis_factor). With several limits: grey zone = the largest, the others dashed."""
+    names = [axes] if axes is None or isinstance(axes, str) else list(axes)
+    groups = {}
+    for a in names:
+        groups.setdefault(round(axis_factor(a), 9), []).append(a)
     t = np.linspace(0, x_max, 200)
-    fig.add_trace(go.Scatter(x=t, y=[max_gradient_for_tau(v, g_max, slew_max) for v in t], mode="lines",
-                             line=dict(width=0), fill="tozeroy", fillcolor=REACH,
-                             name="reachable (hardware limit)", hoverinfo="skip"))
+    base = np.array([max_gradient_for_tau(v, g_max, slew_max) for v in t])
+    top = max(groups)
+    fig.add_trace(go.Scatter(x=t, y=base * top, mode="lines", line=dict(width=0), fill="tozeroy", fillcolor=REACH,
+                             name="reachable (hardware limit)" if len(groups) == 1 else
+                             f"reachable (hardware limit {', '.join(groups[top])})", hoverinfo="skip"))
+    for f in sorted(groups, reverse=True)[1:]:
+        fig.add_trace(go.Scatter(x=t, y=base * f, mode="lines", line=dict(width=1.2, dash="dash", color="#9ca3af"),
+                                 name=f"hardware limit {', '.join(groups[f])}", hoverinfo="skip"))
 
 
 def _pulses(fig, d, show_names=True, jitter=True, size=7, opacity=0.85, seed=0):
@@ -56,7 +68,7 @@ def line_figure(df, curve, params, sessions, hw, axis, show=("pulses", "jitter",
     """Strength-duration plot G50(tau) of one axis, pulses overlaid."""
     fig = go.Figure()
     x_max = x_axis_max(df["tau_us"])                       # measured range + margin (config display)
-    _reach(fig, x_max, hw["g_max"], hw["slew_max"])
+    _reach(fig, x_max, hw["g_max"], hw["slew_max"], axis)
     tau_us = curve["tau_ms"].to_numpy() * 1000
     if curve["g50"].notna().any():
         has_boot = "boot_lo" in curve and curve["boot_lo"].notna().any()
@@ -93,7 +105,8 @@ def line_figure(df, curve, params, sessions, hw, axis, show=("pulses", "jitter",
                            xanchor="right", yanchor="top", showarrow=False, font=dict(color="#b00020"))
     fig.update_layout(**BASE, height=600, title=dict(text=line_title(params, axis), x=0.01),
                       xaxis=dict(title="rise time (µs)", range=[0, x_max]),
-                      yaxis=dict(title="gradient amplitude (mT/m)", range=[0, hw["g_max"] * 1.2]))
+                      yaxis=dict(title="gradient amplitude (mT/m)",
+                                 range=[0, max_gradient_all_axes(hw["g_max"], [axis]) * 1.2]))
     return fig
 
 
@@ -251,7 +264,7 @@ def subject_lines_figure(df, sub_curves, hw, axis, methods=("mixed", "separate")
     """Threshold line of each subject (one colour per subject): solid = mixed model, dashed = separate fit."""
     fig = go.Figure()
     x_max = x_axis_max(df["tau_us"])                       # measured range + margin (config display)
-    _reach(fig, x_max, hw["g_max"], hw["slew_max"])
+    _reach(fig, x_max, hw["g_max"], hw["slew_max"], axis)
     subs = sorted(df["subject"].unique()) if len(df) else []
     colour = {s: PALETTE[i % len(PALETTE)] for i, s in enumerate(subs)}
     if "pulses" in show and len(df):
@@ -272,11 +285,12 @@ def subject_lines_figure(df, sub_curves, hw, axis, methods=("mixed", "separate")
     fig.update_layout(**{**BASE, "legend": dict(orientation="v", x=1.02)}, height=600,
                       title=dict(text=f"Axis {axis}: threshold line per subject ({n} subject(s))", x=0.01),
                       xaxis=dict(title="rise time (µs)", range=[0, x_max]),
-                      yaxis=dict(title="gradient amplitude (mT/m)", range=[0, hw["g_max"] * 1.2]))
+                      yaxis=dict(title="gradient amplitude (mT/m)",
+                                 range=[0, max_gradient_all_axes(hw["g_max"], [axis]) * 1.2]))
     return fig
 
 
-def subject_curves_figure(d_subject, sessions, hw, title="") -> go.Figure:
+def subject_curves_figure(d_subject, sessions, hw, title="", axis=None) -> go.Figure:
     """One panel per rise time: pulses at P=1 / P=0, sigmoid, orange G50 line and its interval."""
     sess = sessions.sort_values("tau_us")
     n = len(sess)
@@ -294,7 +308,7 @@ def subject_curves_figure(d_subject, sessions, hw, title="") -> go.Figure:
     for i, (_, r) in enumerate(sess.iterrows()):
         row, col = i // cols + 1, i % cols + 1
         d = d_subject[d_subject["tau_us"] == r["tau_us"]]
-        x_max = max_gradient_for_tau(r["tau_us"], hw["g_max"], hw["slew_max"]) * 1.2
+        x_max = max_gradient_for_tau(r["tau_us"], hw["g_max"], hw["slew_max"], axis) * 1.2
         if r["status"] == "separated" and np.isfinite(r["bracket_lo"]) and np.isfinite(r["bracket_hi"]):
             fig.add_vrect(x0=r["bracket_lo"], x1=r["bracket_hi"], fillcolor=THRESH, opacity=0.18, line_width=0, row=row, col=col)
         if np.isfinite(r["bG"]) and r["bG"] > 0:
@@ -331,7 +345,7 @@ def variant_figure(c: dict, hw) -> go.Figure:
     fig = go.Figure()
     thr, m = c["thresholds"], c["model"]
     x_max = x_axis_max(thr["tau_us"])
-    _reach(fig, x_max, hw["g_max"], hw["slew_max"])
+    _reach(fig, x_max, hw["g_max"], hw["slew_max"], c["base"])        # same direction for base and variant
     for (ax, which), col, sym in zip(((c["base"], "base"), (c["variant"], "variant")), VARIANT_COLS,
                                      ("circle", "diamond")):
         ok = thr[np.isfinite(thr[f"{which}_G_mTm"])]
@@ -341,7 +355,7 @@ def variant_figure(c: dict, hw) -> go.Figure:
                                  hovertemplate="%{customdata}<br>%{y:.1f} mT/m<extra>" + ax + "</extra>"))
         cen = thr[thr[f"{which}_status"].str.startswith("no stimulation")]
         if len(cen):
-            gm = [min(hw["g_max"], hw["slew_max"] * t / 1000) for t in cen["tau_us"]]
+            gm = [max_gradient_for_tau(t, hw["g_max"], hw["slew_max"], ax) for t in cen["tau_us"]]
             fig.add_trace(go.Scatter(x=cen["tau_us"] + dx, y=gm, mode="markers", name=f"{ax}: no stimulation (above)",
                                      marker=dict(symbol="triangle-up-open", size=12, color=col),
                                      customdata=cen["subject"],
@@ -355,7 +369,8 @@ def variant_figure(c: dict, hw) -> go.Figure:
     fig.update_layout(**{**BASE, "legend": dict(orientation="v", x=1.02)}, height=520,
                       title=dict(text=f"{c['variant']} vs {c['base']}", x=0.01),
                       xaxis=dict(title="rise time (µs)", range=[0, x_max]),
-                      yaxis=dict(title="gradient amplitude (mT/m)", range=[0, hw["g_max"] * 1.2]))
+                      yaxis=dict(title="gradient amplitude (mT/m)",
+                                 range=[0, max_gradient_all_axes(hw["g_max"], [c["base"]]) * 1.2]))
     return fig
 
 
@@ -377,7 +392,7 @@ def axes_figure(analysis: dict, hw: dict, axes, show=("thresholds", "means"), sc
     thr, cen, lines, mean = analysis["thresholds"], analysis["censored"], analysis["lines"], analysis["mean"]
     taus = [float(d["tau_us"].max()) for d in (thr, cen) if len(d)]
     x_max = max([x_max or 0.0, x_axis_max(taus)])
-    _reach(fig, x_max, hw["g_max"], hw["slew_max"])
+    _reach(fig, x_max, hw["g_max"], hw["slew_max"], axes)
     x = np.array([0.0, x_max])
     offsets = np.linspace(-6, 6, len(axes)) if len(axes) > 1 else [0.0]
     for k, a in enumerate(axes):
@@ -429,7 +444,7 @@ def axes_figure(analysis: dict, hw: dict, axes, show=("thresholds", "means"), sc
                                      line=dict(color=col, width=3, dash="dot"),
                                      hovertemplate=f"{a}: α × simulation<br>%{{x:.0f}} µs: %{{y:.1f}} mT/m"
                                                    "<extra></extra>"))
-    ys = [hw["g_max"] * 1.1] + [float(d["G_pred_mTm"].max()) * 1.05 for d in (scaled or {}).values() if len(d)]
+    ys = [max_gradient_all_axes(hw["g_max"], axes) * 1.1] + [float(d["G_pred_mTm"].max()) * 1.05 for d in (scaled or {}).values() if len(d)]
     fig.update_xaxes(title="rise time τ (µs)", range=[0, x_max])
     fig.update_yaxes(title="gradient amplitude (mT/m)", range=[0, max(ys)])
     fig.update_layout(**BASE, height=620, title=dict(

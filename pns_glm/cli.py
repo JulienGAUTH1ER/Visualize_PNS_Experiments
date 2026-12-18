@@ -138,14 +138,15 @@ def cmd_line_combination(args) -> int:
         print("no pulse found"); return 1
     level = float((cfg.raw.get("lines", {}) or {}).get("level", 0.95))
     sessions = fit_all_sessions(res.pulses, level)
-    r = line_combination_analysis(sessions, opt)
+    r = line_combination_analysis(sessions, opt, pulses=res.pulses)       # lines fitted on the pulses
     out = cfg.ensure_output_dir()
     r["lines"].to_csv(out / "line_combination_lines.csv", index=False)
     r["ratios"].to_csv(out / "line_combination_ratios.csv", index=False)
     r["errors"].to_csv(out / "line_combination_errors.csv", index=False)
     r["predictions"].to_csv(out / "line_combination_predictions.csv", index=False)
     r["summary"].to_csv(out / "line_combination_summary.csv", index=False)
-    print(f"Reference: {'each subject in turn' if opt['reference'] == 'each' else opt['reference']} | sessions used: "
+    print(f"Reference: {'each subject in turn' if opt['reference'] == 'each' else opt['reference']} | lines fitted on "
+          "the 0/1 pulses | thresholds of the target used for the prediction error: "
           f"{', '.join(opt['statuses'])}" + (f" (separated -> {'Firth G50' if opt['separated_value'] == 'g50' else 'bracket midpoint'})"
                                               if "separated" in opt["statuses"] else ""))
     print("\nEquations")
@@ -155,7 +156,8 @@ def cmd_line_combination(args) -> int:
         print("No (reference, target) pair: check line_combination.reference and that at least two subjects have data.")
         return 1
     tabs = readable_tables(r)
-    print("\nLine of each subject x axis: rheobase R (mT/m), chronaxie c (us), (number of rise times)")
+    print("\nLine of each subject x axis (fitted on the 0/1 pulses): rheobase R (mT/m), chronaxie c (us) "
+          "[95 % profile interval], (number of rise times)")
     print(tabs["lines"].to_string(index=False))
     print("\nRatios target / reference on the single axes: r_R / r_c")
     print(tabs["ratios"].to_string(index=False))
@@ -186,18 +188,21 @@ def cmd_mean_lines(args) -> int:
     if args.subjects:
         sessions = sessions[sessions["subject"].isin(args.subjects)]
     axes = args.axes or complete_axes(sessions)
-    r = mean_threshold_analysis(sessions, axes=axes, statuses=tuple(args.statuses), separated_value=args.separated_value)
+    r = mean_threshold_analysis(sessions, axes=axes, statuses=tuple(args.statuses), separated_value=args.separated_value,
+                                pulses=res.pulses, level=level)              # lines fitted on the pulses
     out = cfg.ensure_output_dir()
     r["lines"].to_csv(out / "subject_threshold_lines.csv", index=False)
     r["mean"].to_csv(out / "mean_threshold_lines.csv", index=False)
-    print(f"Axes: {', '.join(axes)} | sessions used: {', '.join(args.statuses)}"
+    print(f"Axes: {', '.join(axes)} | lines fitted on the 0/1 pulses of every rise time | thresholds drawn (not "
+          f"fitted): {', '.join(args.statuses)}"
           + (" (separated -> bracket midpoint)" if args.separated_value == "midpoint" else " (separated -> Firth G50)"))
     print("\nEquations")
     for name, eq in MEAN_EQUATIONS:
         print(f"  {name}: {eq}")
     print("\nLine of each subject x axis")
-    print(r["lines"][["subject", "axis", "rise_times_us", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us", "status"]]
-          .round(3).to_string(index=False))
+    print(r["lines"][["subject", "axis", "rise_times_us", "rheobase_mTm", "rheobase_lo", "rheobase_hi", "chronaxie_us",
+                      "chronaxie_lo", "chronaxie_hi", "status"]].round(1).to_string(index=False))
+    print("(rheobase_lo/hi, chronaxie_lo/hi: 95 % profile-likelihood interval; NaN = open on that side)")
     print("\nMean line of the subjects per axis")
     print(r["mean"].drop(columns=["intercept_mTm"]).round(3).to_string(index=False))
     if not args.no_figures:
@@ -257,13 +262,14 @@ def cmd_plot(args) -> int:
         d = res.pulses[res.pulses["axis"] == axis]
         r = axis_lines(d, f, raw_cov, n_boot=n_boot, seed=int(lc.get("seed", 0)), level=level)
         sa = sessions[sessions["axis"] == axis]
-        plot_axis_line(d, r["curve"], r["params"], sa, fig_dir / f"axis_{_safe(axis)}_line.png", **hwkw); n += 1
+        plot_axis_line(d, r["curve"], r["params"], sa, fig_dir / f"axis_{_safe(axis)}_line.png", axis=axis,
+                       **hwkw); n += 1
         sc, _ = subject_lines(d, f, level=level)
         plot_subject_lines(d, sc, fig_dir / f"axis_{_safe(axis)}_subject_lines.png", axis, **hwkw); n += 1
         for subj, ds in d.groupby("subject"):
             ss = sa[sa["subject"] == subj]
             plot_subject_curves(ds, ss, fig_dir / f"curves_{_safe(subj)}_{_safe(axis)}.png",
-                                title=f"{subj} - axis {axis}: individual 0/1 curves", **hwkw); n += 1
+                                title=f"{subj} - axis {axis}: individual 0/1 curves", axis=axis, **hwkw); n += 1
     print(f"{n} figure(s) -> {fig_dir}")
     return 0
 
@@ -305,7 +311,7 @@ def cmd_berkeley(args) -> int:
     `mean-lines`). CSV files in <output_dir>/berkeley/."""
     from .berkeley import berkeley_line_analysis, berkeley_summary, load_berkeley, select_berkeley_subjects
     from .config import PROJECT_DIR
-    from .mean_lines import MEAN_EQUATIONS
+    from .mean_lines import MEAN_EQUATIONS_THRESHOLDS as MEAN_EQUATIONS     # Berkeley: thresholds only
     cfg = load_config(args.config)
     b = load_berkeley(cfg.raw, PROJECT_DIR)
     if b["raw"].empty:
@@ -436,7 +442,8 @@ def cmd_import_simulations(args) -> int:
         print("source folder(s) not found: " + ", ".join(missing)); return 1
     sim = import_simulations(sources, unit, opt["amplitude"])
     if sim.empty:
-        print("no <model>_<axes>_axis.fig file found in the source folders"); return 1
+        print("no <model>_<axes>_axis.fig file and no Thresholds_<AXIS>_axis_<model> folder found in the source "
+              "folders"); return 1
     out = Path(args.out) if args.out else opt["file"]
     out.parent.mkdir(parents=True, exist_ok=True)
     sim.to_csv(out, index=False)
@@ -446,6 +453,7 @@ def cmd_import_simulations(args) -> int:
           f"{sim.groupby(['model', 'axis', 'line']).ngroups} lines (rise time unit in the figures: {unit}; "
           f"amplitude in the figures: {opt['amplitude']}"
           + (", converted to the gradient norm: x sqrt(number of axes)" if opt["amplitude"] == "per_channel" else "")
+          + "; .mat files, when present, give the rise time in s and the threshold in T/m"
           + ")")
     print("\nLowest simulated threshold (mT/m, gradient norm) at both ends of the simulated rise times, "
           "and the nerve segment")
@@ -598,7 +606,8 @@ def main(argv=None) -> int:
     cv.set_defaults(func=cmd_compare_variants)
     si = sub.add_parser("import-simulations", help="MATLAB .fig of simulated thresholds -> CSV used by the GUI")
     si.add_argument("--config", default=None)
-    si.add_argument("--sources", nargs="+", default=None, help="folders of <model>_<axes>_axis.fig (default: simulations.sources)")
+    si.add_argument("--sources", nargs="+", default=None, help="folders of <model>_<axes>_axis.fig, Thresholds_<AXIS>_axis_<model> folders or folders "
+                         "holding them (default: simulations.sources)")
     si.add_argument("--tau-unit", choices=["ms", "us", "s"], default=None, help="unit of the rise time in the figures")
     si.add_argument("--out", default=None, help="CSV to write (default: simulations.file)")
     si.set_defaults(func=cmd_import_simulations)
