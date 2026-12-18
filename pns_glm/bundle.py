@@ -6,7 +6,7 @@
       data/                     the measurements the GUI reads: Impulse_meas/<subject>/<pns_data>/*.txt (files directly in
                                 that folder only, as the parser), subjects_info.xlsx, PNS_Martinos.xlsx
       simulations/              simulation_lines.csv + simulation_summary.csv (+ fig/: the source .fig files, if any)
-      external/berkeley/        the Berkeley threshold files (berkeley.file_pattern), if any: participant data too
+      external/<site>/          threshold files of the external sites (Berkeley, Erlangen, ...): participant data too
       environment.yml, requirements.txt, README.md
       setup_env.bat             creates the conda environment `pns_glm` (once)
       run_gui.bat               starts the GUI and opens the browser
@@ -82,7 +82,7 @@ Then, every time:
 Contents
   data/          measured sessions ({n_files} files, {n_subjects} subject(s)) + subjects_info.xlsx
   simulations/   simulated thresholds ({sim_info})
-  external/berkeley/  {berk_info}
+  external/<site>/    {berk_info}
   config.yaml    all settings; paths are relative to this folder
   pns_glm/       the code
 
@@ -95,12 +95,12 @@ Adding data
         python -m pns_glm.cli import-simulations --sources <folder> [<folder> ...]
     (rise times of the figures in {tau_unit}; change simulations.tau_unit in config.yaml if needed)
 
-This folder contains participant data (ours in data/, Berkeley's in external/berkeley/): keep it on secured
+This folder contains participant data (ours in data/, the external sites' in external/): keep it on secured
 storage and do not share it.
 """
 
 
-def _relative_config(raw: dict, n_sources: int) -> dict:
+def _relative_config(raw: dict, n_sources: int, sites: dict | None = None) -> dict:
     cfg = yaml.safe_load(yaml.safe_dump(raw))           # deep copy
     cfg.setdefault("paths", {})
     cfg["paths"]["data_root"] = "data"
@@ -109,6 +109,14 @@ def _relative_config(raw: dict, n_sources: int) -> dict:
     sim["file"] = "simulations/simulation_lines.csv"
     sim["sources"] = [f"simulations/fig/source_{i + 1}" for i in range(n_sources)]
     cfg.setdefault("berkeley", {})["dir"] = "external/berkeley"
+    for name, srcs in (sites or {}).items():         # external sites: external/<site>/<source folder>
+        sec = cfg["berkeley"] if name == "Berkeley" else cfg.setdefault("external_sites", {}).setdefault(name, {})
+        sec["dir"] = f"external/{name.lower()}"
+        real = [s for s in srcs if s[0] != "."]
+        if real:
+            sec["sources"] = [dict(dir=d, **({"variant": v} if v else {})) for d, v in srcs]
+        else:
+            sec.pop("sources", None)
     return cfg
 
 
@@ -171,19 +179,25 @@ def make_bundle(cfg, project_dir: Path, dest: Path, overwrite: bool = False, inc
                     if f.is_file() and f.suffix.lower() in (".fig", ".mat"):
                         shutil.copy2(f, out / path.name / f.name)
 
-    # Berkeley thresholds (external site): the files of berkeley.file_pattern
-    from .berkeley import berkeley_options
-    bopt = berkeley_options(cfg.raw, project_dir)
-    berk_files = []
-    for a in bopt["axis_map"]:
-        f = Path(bopt["dir"]) / bopt["file_pattern"].format(axis=a)
-        if f.is_file():
-            out = dest / "external" / "berkeley"
-            out.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(f, out / f.name)
-            berk_files.append(f.name)
+    # thresholds of the external sites (Berkeley, Erlangen, ...): the files that are read, per source folder
+    from .berkeley import external_site_options, find_axis_file
+    berk_files, layout = [], {}
+    for o in external_site_options(cfg.raw, project_dir):
+        srcs = []
+        for folder, variant in o["sources"]:
+            rel = "." if Path(folder) == Path(o["dir"]) else Path(folder).name
+            for a in o["axis_map"]:
+                f = find_axis_file(folder, a, o["file_pattern"])
+                if f is None:
+                    continue
+                out = dest / "external" / o["name"].lower() / rel
+                out.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, out / f.name)
+                berk_files.append(f.name)
+            srcs.append((rel, variant))
+        layout[o["name"]] = srcs
 
-    cfg_out = _relative_config(cfg.raw, len(sources))
+    cfg_out = _relative_config(cfg.raw, len(sources), layout)
     header = ("# Configuration of this self-contained folder (written by `python -m pns_glm.cli bundle`).\n"
               "# Paths are relative to this file. Same settings as the project, see README.md.\n")
     (dest / "config.yaml").write_text(header + yaml.safe_dump(cfg_out, sort_keys=False, allow_unicode=True),
@@ -196,7 +210,7 @@ def make_bundle(cfg, project_dir: Path, dest: Path, overwrite: bool = False, inc
     (dest / "README_GUI.txt").write_text(README.format(port=port, n_files=n_files, n_subjects=len(subjects),
                                                        sim_info=sim_info, data_dir=cfg.data_dir_name,
                                                        tau_unit=opt["tau_unit"],
-                                                       berk_info=(f"Berkeley thresholds ({len(berk_files)} file(s): "
+                                                       berk_info=(f"external-site thresholds ({len(berk_files)} file(s): "
                                                                   f"{', '.join(berk_files)}; participant data of "
                                                                   f"another site)") if berk_files else "none"),
                                         encoding="utf-8")

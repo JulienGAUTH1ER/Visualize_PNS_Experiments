@@ -35,7 +35,7 @@ To update later: `conda env update -f environment.yml --prune`.
 | `parsing` | `data_dir_name` | `pns_data`: only `.txt` files directly in this folder are read (`pns_data_raw` is ignored) |
 | | `pooling` | `all` = pool every session of a subject x axis x tau (default); `latest` = most recent session only (as `pns_to_excel.py`) |
 | | `drop_exact_duplicates` | a file saved twice is counted once and flagged |
-| | `axis_variants` | tags in the session file name that make a separate axis: with `[shift_20mm]`, a file of axis X named `..._shift_20mm_...` belongs to the axis `X shift_20mm`, analysed like any other axis (figures, lines, tables), e.g. to compare shifted and unshifted measurements. Simulations and Berkeley only exist for the plain axes, and a variant axis never enters the scale factor α |
+| | `axis_variants` | tags in the session file name that make a separate axis: with `[shift_20mm]`, a file of axis X named `..._shift_20mm_...` belongs to the axis `X shift_20mm`, analysed like any other axis (figures, lines, tables), e.g. to compare shifted and unshifted measurements. Simulations only exist for the plain axes (external sites may have variant axes too, section 12b), and a variant axis never enters the scale factor α |
 | `quality` | `min_subjects_per_axis`, `plausible` | warning thresholds of the data-quality report |
 | `model` | `covariates` | any of `age`, `sex`, `bmi` (`[]` = none) |
 | | `tau_interactions` | covariate x rise-time terms (covariates may change SR_min) |
@@ -99,8 +99,8 @@ python -m pns_glm.cli plot             # static figures
 python -m pns_glm.cli line-combination # line combination between subjects (section 10)
 python -m pns_glm.cli mean-lines       # threshold line per subject x axis + mean line of the subjects (section 11)
 python -m pns_glm.cli import-simulations  # simulated thresholds (.fig) -> simulations/simulation_lines.csv (section 12)
-python -m pns_glm.cli berkeley         # Berkeley thresholds: checks, lines, mean lines (section 12b)
-python -m pns_glm.cli compare-berkeley # our thresholds and mean lines against Berkeley's (section 12b)
+python -m pns_glm.cli berkeley         # external sites (Berkeley, Erlangen): checks, lines, mean lines (section 12b)
+python -m pns_glm.cli compare-berkeley # our thresholds and mean lines against each external site's (section 12b)
 python -m pns_glm.cli compare-variants # variant axes (e.g. X shift_20mm) against their base axis (section 3b)
 python -m pns_glm.cli slides --open    # PowerPoint deck from slides.local.yaml (section 14)
 python -m pns_glm.cli bundle <folder>  # self-contained folder to run the GUI elsewhere (section 13)
@@ -204,7 +204,7 @@ pns_glm/  parsing.py demographics.py axes.py quality.py       data -> tidy table
           mean_lines.py                                        mean threshold line of several subjects
           matlab_fig.py simulations.py                         read MATLAB .fig (R2014b+), simulated thresholds
           scale_factor.py                                      single factor simulation -> measurement
-          berkeley.py berkeley_compare.py                      Berkeley thresholds, comparison with ours
+          berkeley.py berkeley_compare.py                      external-site thresholds, comparison with ours
           axis_variants.py                                     variant axis (e.g. X shift_20mm) vs its base axis
           bundle.py                                            self-contained GUI folder
           gui/ state.py figures.py app.py                      interactive explorer
@@ -303,8 +303,8 @@ Options of the same box:
 * **Reference "model of each subject's sex"**: each subject is compared with the model of its sex
   (`simulations.same_sex_models`, default `{M: MZygote, F: FZygote}`); subjects of unknown sex are left out and listed.
   Needs every subject's thresholds (not the mean of the subjects).
-* **Measured data used for α**: ours, Berkeley (X, Y, Z; sex / age filters) or both. Combined axes always come from our
-  data only. Berkeley `No_PNS` and our `no_stimulation` are left out and counted per source (inside the simulated rise
+* **Measured data used for α**: ours, one external site (Berkeley, Erlangen; X, Y, Z; sex / age filters) or ours +
+  every external site. Combined axes always come from our data only, shifted axes never. External `No_PNS` and our `no_stimulation` are left out and counted per source (inside the simulated rise
   times of the axes used): leaving them out biases α low.
 * **Estimate of α**: geometric mean (sessions without a threshold left out, which biases α low) or **censored**
   (Tobit, every subject's thresholds only): `log(G_meas / G_sim) = log(alpha) + e`, `e ~ N(0, sigma^2)`, maximum
@@ -314,35 +314,45 @@ Options of the same box:
   censored sessions are resampled too. Per-axis ratio intervals are not computed with this method.
 * **Uncertainty** (every subject's thresholds): bootstrap over the subjects, resampled within each source
   (`simulations.scale_n_boot`, `simulations.scale_seed`): 95 % intervals of α per source and of the per-axis ratios;
-  with both sources, α_ours / α_Berkeley on the axes both have, per axis and together, with
+  with several sources, α_ours / α_site for each external site on the axes both have, per axis and together, with
   `p = 2 min(P(d <= 0), P(d >= 0))`, `d` = log of that ratio over the replicates. With very few subjects of ours the
   interval of our α is too narrow (it cannot show the spread between people).
 
-## 12b. Berkeley thresholds
+## 12b. Thresholds of external sites (Berkeley, Erlangen)
 
-Thresholds measured at Berkeley with the same methods as ours (X, Y, Z; rise times in the column names, in us;
-`No_PNS` / `NoPNS` = no stimulation up to the highest gradient that can be played). Put the three files
+Thresholds measured at other sites with the same methods as ours (X, Y, Z; rise times in the column names, in us;
+`No_PNS` / `NoPNS` = no stimulation up to the highest gradient that can be played). Berkeley: put the three files
 `Berkeley data <A> axis.csv` in `external/berkeley/` (not versioned: participant data; folder and options in the
-`berkeley:` section of `config.yaml`).
+`berkeley:` section of `config.yaml`). Other sites: `external_sites:` in `config.yaml`, one entry per site (folder,
+`subject_prefix`, e.g. `ER` for Erlangen, hardware limits; missing keys taken from `berkeley:`). A file is found by
+`file_pattern` or, failing that, by "<A> axis" in its name (spaces or underscores; UTF-8 with or without BOM).
+
+Several measurement conditions of a site go in sub-folders listed in `sources`, each with a variant tag: e.g. the
+Berkeley subjects shifted by 2 cm and 4 cm along Z (`Berkeley_data_Zshift_2cm` -> `shift_20mm`,
+`Berkeley_data_Zshift_4cm` -> `shift_40mm`) give the axes `X shift_20mm`, `Y shift_40mm`, ..., shown on the same tabs
+as our shifted sessions (same subject number = same person in every sub-folder).
 
 * `pns_glm/berkeley.py` reads them into a table in the SAME format as our individual sessions: a value -> status `ok`
   (threshold = the value), `No_PNS` -> `no_stimulation` (censored, drawn at `min(max_slew * tau, max_gradient)`, never
-  fitted). Subjects are named `BK<n>`. Quality checks (unreadable values, subject information differing between the
+  fitted). Subjects are named `<subject_prefix><n>` (`BK<n>`, `ER<n>`), column `site` = site name. Quality checks (unreadable values, subject information differing between the
   files, thresholds lower than at a shorter rise time, outliers by robust z-score of log G at the same axis x rise time)
   are reported, nothing is removed: list the cells to leave out in `berkeley.exclude`.
 * Threshold lines: the project's method, unchanged (`mean_lines.mean_threshold_analysis`): each subject's
   least-squares line, then the mean of the intercepts and of the slopes.
-* `python -m pns_glm.cli berkeley [--axes X Y Z] [--sexes F M] [--age-min A] [--age-max B]`: summary, checks, lines,
-  CSV files in `outputs/berkeley/`.
-* GUI, Display box, "Berkeley data" (Threshold line and Subjects tabs, axes X, Y, Z): thresholds and No_PNS (orange,
-  semi-transparent), each subject's line over its measured rise times, mean line (solid over the rise times measured by
+* `python -m pns_glm.cli berkeley [--sites Berkeley Erlangen] [--axes X Y Z] [--sexes F M] [--age-min A] [--age-max B]`:
+  summary, checks, lines per site, CSV files in `outputs/<site>/`.
+* GUI, Display box, "External sites" (tick Berkeley and / or Erlangen) and "External data shown" (Threshold line and
+  Subjects tabs; every axis a site has, shifted ones included): thresholds and No_PNS (one colour per site: Berkeley
+  orange, Erlangen teal; semi-transparent), each subject's line over its measured rise times, mean line (solid over the rise times measured by
   every line, dashed elsewhere) and the 25-75 % band of the subjects' lines (at each rise time, percentiles of
-  `a_s + b_s * tau` over the lines measured at tau; at least 3 lines). The sex and age filters apply to Berkeley; the
-  subject filter does not. The age slider covers our ages and Berkeley's. No_PNS are drawn as one triangle per rise
-  time with the number of subjects; Berkeley thresholds get the same small horizontal jitter as our pulses.
+  `a_s + b_s * tau` over the lines measured at tau; at least 3 lines). The sex and age filters apply to the external
+  sites; the subject filter does not. The age slider covers our ages and the external ones. No_PNS are drawn as one
+  triangle per rise time with the number of subjects; external thresholds get the same small horizontal jitter as our
+  pulses.
 * Comparison with our data (`pns_glm/berkeley_compare.py`; GUI option "compare with our data (tables)";
-  `python -m pns_glm.cli compare-berkeley [--axes X Y Z] [--subjects ...] [--sexes F M] [--age-min A] [--age-max B]`,
-  CSV `outputs/berkeley/compare_*.csv`):
+  `python -m pns_glm.cli compare-berkeley [--sites ...] [--axes X Y Z] [--subjects ...] [--sexes F M] [--age-min A]
+  [--age-max B]`, CSV `outputs/<site>/compare_*.csv`; one comparison per ticked site, written below for Berkeley; the
+  columns keep the names `berkeley_*` for every site):
   - each of our thresholds (ok -> G50, separated -> bracket midpoint) is placed in the Berkeley distribution at the same
     rise time: Berkeley lines `a_s + b_s * tau` evaluated at our tau, only the lines measured at tau (no extrapolation,
     at least 5 lines); percentile = share of Berkeley values below ours. Under the same population half of our
@@ -359,7 +369,7 @@ python -m pns_glm.cli bundle C:\path\to\PNS_GUI      # --overwrite to replace it
 ```
 
 Creates a folder with the code, `config.yaml` with relative paths, `data/` (only the session `.txt` files, `subjects_info.xlsx`,
-`PNS_Martinos.xlsx`), `simulations/` (CSV + source `.fig` / `Thresholds_*` folders), `external/berkeley/` (the Berkeley threshold files, if
+`PNS_Martinos.xlsx`), `simulations/` (CSV + source `.fig` / `Thresholds_*` folders), `external/<site>/` (the external-site threshold files, if
 present; flagged in `README_GUI.txt`), `environment.yml` and two launchers: `setup_env.bat` (creates
 the conda environment once) and `run_gui.bat` (starts the GUI and opens the browser). It contains participant data:
 keep it on secured storage.

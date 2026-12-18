@@ -116,3 +116,64 @@ class TestBerkeley(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestExternalSites(unittest.TestCase):
+    """Several sites (external_sites) and sub-folders with axis variants (sources)."""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        root = Path(self.td.name)
+        b0, b2 = root / "Berkeley" / "Zshift_0cm", root / "Berkeley" / "Zshift_2cm"
+        er = root / "Erlangen"
+        for f in (b0, b2, er):
+            f.mkdir(parents=True)
+        _write(b0, "X", [(1, "M", 30, 180, 81, "Nose", 60, 90, 110, 150)])
+        _write(b0, "Z", [(1, "M", 30, 180, 81, "Nose", 50, 80, 100, 130)])
+        # shifted files: other names (BOM, underscore typo), found by "<A> axis" in the name
+        text = HEAD.format(a="x") + "1,M,30,180,81,Nose,70,100,120,160\n"
+        (b2 / "Berkeley data X axis Zshift 2cm.csv").write_text("\ufeff" + text, encoding="utf-8")
+        text = HEAD.format(a="z") + "1,M,30,180,81,Nose,55,85,No_PNS,140\n"
+        (b2 / "Berkeley_data Z axis Zshift 2cm.csv").write_text(text, encoding="utf-8")
+        head = "Subject,Sex,Age (years),Height (cm),Weight (kg),Gy_Location,Gy_100,Gy_200\n"
+        (er / "Erlangen data Y axis.csv").write_text(head + "1,F,25,165,60,N/A,75,No_PNS\n2,M,33,178,77,Forehead,68,99\n",
+                                                    encoding="utf-8")
+        self.cfg = {"berkeley": {"dir": str(root / "Berkeley"),
+                                 "sources": [{"dir": "Zshift_0cm"}, {"dir": "Zshift_2cm", "variant": "shift_20mm"}]},
+                    "external_sites": {"Erlangen": {"dir": str(er), "subject_prefix": "ER", "max_gradient_mTm": 80.0}},
+                    "hardware": {"max_gradient_mTm": 200.0, "max_slew_Tm_s": 900.0}}
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_sites_and_variants(self):
+        b = load_berkeley(self.cfg)
+        self.assertEqual(sorted(b["sites"]), ["Berkeley", "Erlangen"])
+        s = b["sessions"]
+        bk = s[s["site"] == "Berkeley"]
+        self.assertEqual(set(bk["axis"]), {"X", "Z", "X shift_20mm", "Z shift_20mm"})
+        self.assertEqual(set(bk["subject"]), {"BK01"})                 # same person in every sub-folder
+        g = bk[(bk["axis"] == "X shift_20mm") & (bk["tau_us"] == 100)]["G50"].iloc[0]
+        self.assertAlmostEqual(g, 70.0)                                # BOM file read (first column = Subject)
+        self.assertEqual(((bk["axis"] == "Z shift_20mm") & (bk["status"] == "no_stimulation")).sum(), 1)
+        er = s[s["site"] == "Erlangen"]
+        self.assertEqual(set(er["subject"]), {"ER01", "ER02"})
+        self.assertEqual(set(er["axis"]), {"Y"})
+        cen = er[er["status"] == "no_stimulation"].iloc[0]
+        self.assertAlmostEqual(cen["g_max"], 80.0)                      # the site's own gradient limit
+        self.assertEqual(set(b["raw"]["site"]), {"Berkeley", "Erlangen"})
+        self.assertEqual(set(b["raw"].loc[b["raw"]["site"] == "Berkeley", "variant"]), {"", "shift_20mm"})
+
+    def test_erlangen_inherits_berkeley_defaults(self):
+        from pns_glm.berkeley import external_site_options
+        opts = {o["name"]: o for o in external_site_options(self.cfg)}
+        self.assertEqual(opts["Erlangen"]["max_slew_Tm_s"], 900.0)
+        self.assertEqual(opts["Erlangen"]["sources"], [(Path(self.cfg["external_sites"]["Erlangen"]["dir"]), "")])
+        self.assertEqual(len(opts["Berkeley"]["sources"]), 2)
+
+    def test_two_files_for_one_axis_is_an_error(self):
+        b2 = Path(self.cfg["berkeley"]["dir"]) / "Zshift_2cm"
+        (b2 / "copy X axis.csv").write_text(HEAD.format(a="x"), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            load_berkeley(self.cfg)
+

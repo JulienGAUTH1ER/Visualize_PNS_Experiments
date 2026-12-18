@@ -239,41 +239,50 @@ BERK_COL = "#ea580c"
 
 
 def _berkeley_overlay(ax, an, show, x_max):
-    """Berkeley data (orange): band, subject lines, thresholds, No_PNS triangles, mean line (see gui.figures.add_berkeley)."""
+    """External-site data in the site's colour (an["site"]; Berkeley orange): band, subject lines, thresholds, No_PNS
+    triangles, mean line (see gui.figures.add_berkeley). `an` may be a list of analyses (one per site, None skipped)."""
+    if isinstance(an, (list, tuple)):
+        for a in an:
+            if a is not None:
+                _berkeley_overlay(ax, a, show, x_max)
+        return
+    from .berkeley import site_colour
+    site = an.get("site") or "Berkeley"
+    col = site_colour(site)
     if "mean" in show and an.get("band") is not None and an["band"]["lo_mTm"].notna().any():
         b = an["band"].dropna(subset=["lo_mTm"])
-        ax.fill_between(b["tau_us"], b["lo_mTm"], b["hi_mTm"], color=BERK_COL, alpha=0.15, lw=0, zorder=2,
-                        label="Berkeley: 25-75 % of the subjects' lines")
+        ax.fill_between(b["tau_us"], b["lo_mTm"], b["hi_mTm"], color=col, alpha=0.15, lw=0, zorder=2,
+                        label=f"{site}: 25-75 % of the subjects' lines")
     if "lines" in show:
         first = True
         for _, l in an["lines"].iterrows():
             if np.isfinite(l["intercept_mTm"]) and np.isfinite(l["slope_mTm_per_us"]) and np.isfinite(l["tau_min_us"]):
                 xs = np.array([l["tau_min_us"], l["tau_max_us"]])
-                ax.plot(xs, l["intercept_mTm"] + l["slope_mTm_per_us"] * xs, color=BERK_COL, lw=0.9, alpha=0.25, zorder=2,
-                        label="Berkeley: subject lines" if first else None)
+                ax.plot(xs, l["intercept_mTm"] + l["slope_mTm_per_us"] * xs, color=col, lw=0.9, alpha=0.25, zorder=2,
+                        label=f"{site}: subject lines" if first else None)
                 first = False
     from .berkeley import censored_counts
     t, c = an["thresholds"], an["censored"]
     if "points" in show:
         if len(t):
             x = t["tau_us"].to_numpy(float) + np.random.default_rng(1).uniform(-6, 6, len(t))
-            ax.scatter(x, t["G50"], s=18, color=BERK_COL, alpha=0.35, lw=0, zorder=4, label="Berkeley: thresholds")
+            ax.scatter(x, t["G50"], s=18, color=col, alpha=0.35, lw=0, zorder=4, label=f"{site}: thresholds")
         cc = censored_counts(c)
         if len(cc):
-            ax.scatter(cc["tau_us"], cc["g_max"], s=60, marker="^", facecolors="none", edgecolors=BERK_COL, zorder=4,
-                       label="Berkeley: No_PNS (threshold above; number of subjects)")
+            ax.scatter(cc["tau_us"], cc["g_max"], s=60, marker="^", facecolors="none", edgecolors=col, zorder=4,
+                       label=f"{site}: No_PNS (threshold above; number of subjects)")
             for _, r in cc.iterrows():
                 ax.annotate(str(int(r["n"])), (r["tau_us"], r["g_max"]), xytext=(0, 7), textcoords="offset points",
-                            ha="center", fontsize=8, color=BERK_COL)
+                            ha="center", fontsize=8, color=col)
     m = an["mean"]
     if "mean" in show and len(m) and np.isfinite(m.iloc[0]["intercept_mTm"]):
         r = m.iloc[0]
         t_end = float(max(t["tau_us"].max() if len(t) else 0.0, c["tau_us"].max() if len(c) else 0.0)) or x_max
-        _draw_line(ax, r["intercept_mTm"], r["slope_mTm_per_us"], r["tau_min_us"], r["tau_max_us"], t_end, BERK_COL,
-                   3.4, f"Berkeley: mean line ({int(r['n_subjects'])} subjects)", zorder=6)
+        _draw_line(ax, r["intercept_mTm"], r["slope_mTm_per_us"], r["tau_min_us"], r["tau_max_us"], t_end, col,
+                   3.4, f"{site}: mean line ({int(r['n_subjects'])} subjects)", zorder=6)
         if np.isfinite(r["tau_min_us"]) and r["tau_min_us"] == r["tau_max_us"]:
             ax.plot([r["tau_min_us"]], [r["intercept_mTm"] + r["slope_mTm_per_us"] * r["tau_min_us"]], "o",
-                    color=BERK_COL, ms=7, zorder=6.2)
+                    color=col, ms=7, zorder=6.2)
 
 
 def _rc_text(R, c):

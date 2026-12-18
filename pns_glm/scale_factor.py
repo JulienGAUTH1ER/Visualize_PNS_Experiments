@@ -5,7 +5,8 @@
 * G_sim: lowest simulated threshold of a reference (one body model, the mean of the models, or SAME_SEX: each subject
   compared with the model of its sex, `same_sex_models`, e.g. M -> MZygote, F -> FZygote), gradient norm
   (`simulations.py`). Points outside the simulated rise times are left out (never extrapolated).
-* G_meas: session thresholds of one or several sources (column `site`: "ours", "Berkeley"; "ours" if absent):
+* G_meas: session thresholds of one or several sources (column `site`: "ours", "Berkeley", "Erlangen", ...; "ours"
+  if absent):
   status ok -> G50, separated -> middle of [highest No, lowest Yes]. no_stimulation / No_PNS are censored and left
   out: their number is reported (leaving them out biases alpha downwards: the least sensitive subjects count less).
   Two ways to pool the subjects:
@@ -22,8 +23,8 @@
   Without censored sessions it gives the same alpha as the geometric mean. sd_log is then sigma.
   Per-axis "ratio on the axis" and leave-one-axis-out use the same estimator; errors use the thresholds only.
 * Uncertainty (pool "subjects", n_boot > 0): bootstrap over the subjects, resampled with replacement WITHIN each source;
-  95 % percentile intervals of alpha per source, of the per-axis ratios, and of alpha_ours / alpha_Berkeley (on the
-  axes both sources have), with a two-sided bootstrap p-value 2 * min(P(d <= 0), P(d >= 0)), d = log of that ratio.
+  95 % percentile intervals of alpha per source, of the per-axis ratios, and of alpha_ours / alpha_site for each
+  external site (on the axes both sources have), with a two-sided bootstrap p-value 2 * min(P(d <= 0), P(d >= 0)), d = log of that ratio.
 """
 from __future__ import annotations
 
@@ -45,7 +46,7 @@ AXIS_COLUMNS = ["axis", "used_for_alpha", "n_points", "alpha_axis", "error_pct",
                 "error_without_axis_pct"]
 SOURCE_COLUMNS = ["site", "n_subjects", "n_points", "n_censored", "alpha", "alpha_lo", "alpha_hi"]
 CENSORED_COLUMNS = ["site", "axis", "tau_us", "source", "model", "direction", "bound_mTm", "G_sim_mTm"]
-DIFF_COLUMNS = ["axes", "alpha_ours", "alpha_berkeley", "ratio_ours_to_berkeley", "ratio_lo", "ratio_hi", "p_bootstrap"]
+DIFF_COLUMNS = ["site", "axes", "alpha_ours", "alpha_site", "ratio_ours_to_site", "ratio_lo", "ratio_hi", "p_bootstrap"]
 EQUATIONS = [
     ("scale factor", "alpha = exp( mean over points of log(G_meas / G_sim) )"),
     ("scaled simulation", "G_pred(axis, tau) = alpha * G_sim(axis, tau)"),
@@ -54,7 +55,7 @@ EQUATIONS = [
     ("censored method", "log(G_meas / G_sim) = log(alpha) + e, e ~ N(0, sigma^2); likelihood: thresholds -> density, "
                         "no stimulation up to g_max -> P(G > g_max), stimulation from g_min -> P(G < g_min)"),
     ("95 % interval", "bootstrap over the subjects within each source, 2.5 and 97.5 percentiles"),
-    ("difference of sources", "alpha_ours / alpha_Berkeley on the axes both have; p = 2 min(P(d <= 0), P(d >= 0)), "
+    ("difference of sources", "alpha_ours / alpha_site (each external site) on the axes both have; p = 2 min(P(d <= 0), P(d >= 0)), "
                               "d = log ratio over the bootstrap replicates"),
 ]
 
@@ -331,7 +332,7 @@ def _censored_rows(censored, sim, reference, same_sex_models, axes, subjects) ->
 
 def _bootstrap_censored(fit, cfit, sites, axes, n_boot, seed):
     """As `_bootstrap`, for the censored method: subjects resampled within each source, the censored estimator refitted
-    on each replicate (alpha per source and ours / Berkeley difference; per-axis ratio intervals are not computed)."""
+    on each replicate (alpha per source and ours / site difference; per-axis ratio intervals are not computed)."""
     src = [dict(site=s, n_subjects=len(set(fit.loc[fit["site"] == s, "source"]) | set(cfit.loc[cfit["site"] == s, "source"])),
                 n_points=int((fit["site"] == s).sum()),
                 alpha=_est(fit.loc[fit["site"] == s, "ratio"], cfit[cfit["site"] == s], "censored"),
@@ -341,8 +342,10 @@ def _bootstrap_censored(fit, cfit, sites, axes, n_boot, seed):
     if n_boot <= 0 or not len(fit):
         return by_source, difference, {}
     rng = np.random.default_rng(seed)
-    common = [a for a in axes if all(((fit["axis"] == a) & (fit["site"] == s)).any() for s in (OURS, "Berkeley"))]
-    sets = [(" ".join(common), common)] + ([(a, [a]) for a in common] if len(common) > 1 else [])
+    others = [s for s in sites if s != OURS]
+    common_of = {o: [a for a in axes if all(((fit["axis"] == a) & (fit["site"] == s)).any() for s in (OURS, o))]
+                 for o in others}
+    sets_of = {o: [(" ".join(c), c)] + ([(a, [a]) for a in c] if len(c) > 1 else []) for o, c in common_of.items()}
     reps = {}
     for s in sites:
         f, c = fit[fit["site"] == s], cfit[cfit["site"] == s]
@@ -351,7 +354,9 @@ def _bootstrap_censored(fit, cfit, sites, axes, n_boot, seed):
         ci = {x: np.flatnonzero(c["source"].to_numpy() == x) for x in subs}
         fr, fa = np.log(f["ratio"].to_numpy(float)), f["axis"].to_numpy()
         cl, cd, ca = c["L"].to_numpy(float), c["direction"].to_numpy(), c["axis"].to_numpy()
-        keys = [("all", None)] + ([(lab, cols) for lab, cols in sets] if s in (OURS, "Berkeley") and common else [])
+        sets = ([x for o in others for x in sets_of[o]] if s == OURS else sets_of.get(s, []))
+        keys = [("all", None)] + [((lab, c), list(c)) for lab, c in
+                                  dict.fromkeys((lab, tuple(cols)) for lab, cols in sets if cols)]
         out = {k: np.full(n_boot, np.nan) for k, _ in keys}
         for b in range(n_boot):
             pick = rng.integers(0, len(subs), len(subs))
@@ -365,24 +370,28 @@ def _bootstrap_censored(fit, cfit, sites, axes, n_boot, seed):
         reps[s] = out
         lo, hi = _pct(np.exp(out["all"]))
         by_source.loc[by_source["site"] == s, ["alpha_lo", "alpha_hi"]] = [lo, hi]
-    if OURS in reps and "Berkeley" in reps and common:
-        rows = []
-        for lab, cols in sets:
-            d = reps[OURS][lab] - reps["Berkeley"][lab]
+    rows = []
+    for o in others:
+        if OURS not in reps or not common_of[o]:
+            continue
+        for lab, cols in sets_of[o]:
+            d = reps[OURS][(lab, tuple(cols))] - reps[o][(lab, tuple(cols))]
             d = d[np.isfinite(d)]
-            fo, fb = fit[fit["axis"].isin(cols) & (fit["site"] == OURS)], fit[fit["axis"].isin(cols) & (fit["site"] == "Berkeley")]
-            co, cb = cfit[cfit["axis"].isin(cols) & (cfit["site"] == OURS)], cfit[cfit["axis"].isin(cols) & (cfit["site"] == "Berkeley")]
+            fo, fb = fit[fit["axis"].isin(cols) & (fit["site"] == OURS)], fit[fit["axis"].isin(cols) & (fit["site"] == o)]
+            co, cb = cfit[cfit["axis"].isin(cols) & (cfit["site"] == OURS)], cfit[cfit["axis"].isin(cols) & (cfit["site"] == o)]
             ao, ab_ = _est(fo["ratio"], co, "censored"), _est(fb["ratio"], cb, "censored")
             lo, hi = _pct(np.exp(d))
-            rows.append(dict(axes=lab, alpha_ours=ao, alpha_berkeley=ab_, ratio_ours_to_berkeley=ao / ab_,
+            rows.append(dict(site=o, axes=lab, alpha_ours=ao, alpha_site=ab_, ratio_ours_to_site=ao / ab_,
                              ratio_lo=lo, ratio_hi=hi,
                              p_bootstrap=min(1.0, 2 * min(np.mean(d <= 0), np.mean(d >= 0))) if len(d) else np.nan))
+    if rows:
         difference = pd.DataFrame(rows, columns=DIFF_COLUMNS)
     return by_source, difference, {}
 
 
 def _bootstrap(fit, pts, sites, axes, pool, n_boot, seed):
-    """alpha per source (+ 95 % interval), per-axis ratios per source, and ours / Berkeley difference."""
+    """alpha per source (+ 95 % interval), per-axis ratios per source, and ours / site difference (each external
+    site)."""
     src = []
     for s in sites:
         f = fit[fit["site"] == s]
@@ -417,24 +426,27 @@ def _bootstrap(fit, pts, sites, axes, pool, n_boot, seed):
             by_source.loc[by_source["site"] == s, ["alpha_lo", "alpha_hi"]] = [lo, hi]
             for a in all_ax:
                 boot_axis[(s, a)] = _pct(np.exp(Sb[:, j[a]] / Nb[:, j[a]]))
-    if OURS in draws and "Berkeley" in draws:
-        (So, No), (Sb, Nb) = draws[OURS], draws["Berkeley"]
+    rows = []
+    for o in [s for s in sites if s != OURS]:
+        if OURS not in draws or o not in draws:
+            continue
+        (So, No), (Sb, Nb) = draws[OURS], draws[o]
         common = [a for a in all_ax if a in axes and (pts[(pts["axis"] == a) & (pts["site"] == OURS)].shape[0] > 0)
-                  and (pts[(pts["axis"] == a) & (pts["site"] == "Berkeley")].shape[0] > 0)]
-        rows = []
+                  and (pts[(pts["axis"] == a) & (pts["site"] == o)].shape[0] > 0)]
         for label, cols in [(" ".join(common), common)] + ([(a, [a]) for a in common] if len(common) > 1 else []):
             if not cols:
                 continue
             m = np.array([a in cols for a in all_ax])
-            fo, fb = fit[fit["axis"].isin(cols) & (fit["site"] == OURS)], fit[fit["axis"].isin(cols) & (fit["site"] == "Berkeley")]
+            fo, fb = fit[fit["axis"].isin(cols) & (fit["site"] == OURS)], fit[fit["axis"].isin(cols) & (fit["site"] == o)]
             with np.errstate(invalid="ignore", divide="ignore"):
                 d = So[:, m].sum(1) / No[:, m].sum(1) - Sb[:, m].sum(1) / Nb[:, m].sum(1)
             d = d[np.isfinite(d)]
             lo, hi = _pct(np.exp(d))
             p = min(1.0, 2 * min(np.mean(d <= 0), np.mean(d >= 0))) if len(d) else np.nan
             ao, ab_ = _gm(fo["ratio"]), _gm(fb["ratio"])
-            rows.append(dict(axes=label, alpha_ours=ao, alpha_berkeley=ab_, ratio_ours_to_berkeley=ao / ab_,
+            rows.append(dict(site=o, axes=label, alpha_ours=ao, alpha_site=ab_, ratio_ours_to_site=ao / ab_,
                              ratio_lo=lo, ratio_hi=hi, p_bootstrap=p))
+    if rows:
         difference = pd.DataFrame(rows, columns=DIFF_COLUMNS)
     return by_source, difference, boot_axis
 

@@ -75,9 +75,14 @@ simulations:                     # simulated thresholds (body models), compared 
   scale_seed: 0
   scale_n_boot_censored: 500     # same, for the censored (Tobit) estimate of alpha (refitted on each replicate: slower)
 
-berkeley:                        # thresholds measured at Berkeley (same methods as ours), X / Y / Z axes only
+berkeley:                        # thresholds measured at Berkeley (same methods as ours), X / Y / Z axes only;
+                                 # also the default settings of every site of external_sites below
   dir: 'external/berkeley'       # relative to this project folder (not versioned: participant data)
-  file_pattern: 'Berkeley data {axis} axis.csv'   # {axis} = X, Y, Z as written in the file names
+  # sources: sub-folders of dir, each read as one set of files; a variant gives the variant axes "X shift_20mm", ...
+  # (default: dir itself, no variant). Example:
+  #   sources: [{dir: Berkeley_data_Zshift_0cm}, {dir: Berkeley_data_Zshift_2cm, variant: shift_20mm},
+  #             {dir: Berkeley_data_Zshift_4cm, variant: shift_40mm}]
+  file_pattern: 'Berkeley data {axis} axis.csv'   # {axis} = X, Y, Z; if absent: the .csv whose name has "<axis> axis"
   tau_unit: us                   # unit of the rise time in the column names G<a>_<tau>: us | ms | s
   axis_map: {X: X, Y: Y, Z: Z}   # Berkeley axis -> our axis (same scanner axis convention)
   subject_prefix: BK             # Berkeley subject n -> BK<n> (never mixed with our subjects)
@@ -87,6 +92,9 @@ berkeley:                        # thresholds measured at Berkeley (same methods
   exclude: []                    # cells left out, e.g. [{subject: 10, axis: Y, tau_us: 100}] (tau_us omitted = all)
   compare_n_boot: 2000           # comparison with our data: bootstrap replicates over the Berkeley subjects
   compare_seed: 0
+
+external_sites: {}               # other sites, same format and keys as berkeley (missing keys taken from berkeley), e.g.
+#   Erlangen: {dir: 'external/erlangen', subject_prefix: ER, max_gradient_mTm: 200.0, max_slew_Tm_s: 900.0}
 
 hardware:                        # gradient system limits (same values as the experiment GUI)
   max_gradient_mTm: 200.0

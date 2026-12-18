@@ -92,7 +92,8 @@ class TestSourcesAndBootstrap(unittest.TestCase):
         self.assertEqual(bs.loc["ours", "n_subjects"], 4)
         self.assertTrue(bs.loc["ours", "alpha_lo"] <= bs.loc["ours", "alpha"] <= bs.loc["ours", "alpha_hi"])
         d = r["difference"].iloc[0]
-        self.assertAlmostEqual(d["ratio_ours_to_berkeley"], bs.loc["ours", "alpha"] / bs.loc["Berkeley", "alpha"])
+        self.assertEqual(d["site"], "Berkeley")
+        self.assertAlmostEqual(d["ratio_ours_to_site"], bs.loc["ours", "alpha"] / bs.loc["Berkeley", "alpha"])
         self.assertLess(d["p_bootstrap"], 0.05)          # 0.7 vs 0.6 with a 1 % spread: clearly different
         r2 = scale_factor(_sited(rows), SIM, "M", ["X"], n_boot=300, seed=2)
         self.assertEqual(r2["difference"].iloc[0]["ratio_lo"], d["ratio_lo"])     # same seed, same interval

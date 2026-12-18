@@ -172,6 +172,22 @@ class TestGuiState(unittest.TestCase):
         self.assertEqual(len(rboth["difference"]), 1)                  # one common axis: one row
         with self.assertRaises(ValueError):
             d2.scale_factor("M1", ["X"], (), source="nowhere")
+        # a second external site: own analysis, own source for alpha, one difference row per site
+        er = [dict(r, subject=r["subject"].replace("BK", "ER"), site="Erlangen", G50=r["G50"] * 1.2) for r in rows]
+        d3 = Dataset(pulses=self.ds.pulses, simulations=sim, berkeley=pd.DataFrame(rows + er))
+        self.assertEqual(d3.external_sites(), ["Berkeley", "Erlangen"])
+        self.assertIn("Erlangen", d3.SCALE_SOURCES)
+        ae = d3.berkeley_analysis("X", site="Erlangen")
+        self.assertEqual(ae["site"], "Erlangen")
+        self.assertTrue(all(s.startswith("ER") for s in ae["subjects"]))
+        self.assertAlmostEqual(ae["mean"].iloc[0]["intercept_mTm"], 1.2 * (50 + 40 + 60 + 55) / 4)
+        self.assertEqual(set(d3.external_analyses("X", ["Berkeley", "Erlangen"])), {"Berkeley", "Erlangen"})
+        re_ = d3.scale_factor("M1", ["X"], d3.select_subjects_any(), source="Erlangen", n_boot=50)
+        self.assertEqual(list(re_["by_source"]["site"]), ["Erlangen"])
+        self.assertAlmostEqual(re_["alpha"], 1.2 * rb["alpha"])
+        r3 = d3.scale_factor("M1", ["X"], d3.select_subjects_any(), source="both", n_boot=50)
+        self.assertEqual(set(r3["by_source"]["site"]), {"ours", "Berkeley", "Erlangen"})
+        self.assertEqual(sorted(r3["difference"]["site"]), ["Berkeley", "Erlangen"])
 
     def test_axis_without_stimulation_does_not_crash(self):
         p = self.ds.pulses.copy()

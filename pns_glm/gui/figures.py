@@ -156,11 +156,15 @@ BERK_COL = "#ea580c"
 
 
 def add_berkeley(fig, an: dict, show, x_max: float, jitter: bool = True) -> go.Figure:
-    """Berkeley data on a strength-duration figure (orange). show: 'points' = thresholds (semi-transparent circles)
+    """Data of an external site (an["site"], Berkeley by default) on a strength-duration figure, in the site's colour
+    (Berkeley orange, Erlangen teal). show: 'points' = thresholds (semi-transparent circles)
     and No_PNS (open triangles at the highest gradient reachable); 'lines' = each subject's threshold line over its
     measured rise times (thin, transparent); 'mean' = mean line (thick, solid over the common measured range, dashed
     elsewhere) and 25-75 % band of the subjects' lines."""
-    from ..berkeley import censored_counts
+    from ..berkeley import censored_counts, site_colour
+    site = an.get("site") or "Berkeley"
+    col = site_colour(site)
+    fill = "rgba({},{},{},0.15)".format(*(int(col[k:k + 2], 16) for k in (1, 3, 5)))
     from ..mean_lines import mean_line_values
     show = set(show or ())
     thr, cen, lines = an["thresholds"], an["censored"], an["lines"]
@@ -171,18 +175,18 @@ def add_berkeley(fig, an: dict, show, x_max: float, jitter: bool = True) -> go.F
     if "mean" in show and an.get("band") is not None and an["band"]["lo_mTm"].notna().any():
         b = an["band"].dropna(subset=["lo_mTm"])
         fig.add_trace(go.Scatter(x=b["tau_us"], y=b["hi_mTm"], mode="lines", line=dict(width=0), hoverinfo="skip",
-                                 legendgroup="berk_band", showlegend=False))
+                                 legendgroup=f"{site}_band", showlegend=False))
         fig.add_trace(go.Scatter(x=b["tau_us"], y=b["lo_mTm"], mode="lines", line=dict(width=0), fill="tonexty",
-                                 fillcolor="rgba(234,88,12,0.15)", legendgroup="berk_band",
-                                 name="Berkeley: 25-75 % of the subjects' lines", hoverinfo="skip"))
+                                 fillcolor=fill, legendgroup=f"{site}_band",
+                                 name=f"{site}: 25-75 % of the subjects' lines", hoverinfo="skip"))
     if "lines" in show:
         first = True
         for _, l in lines.iterrows():
             if np.isfinite(l["intercept_mTm"]) and np.isfinite(l["slope_mTm_per_us"]) and np.isfinite(l["tau_min_us"]):
                 xs = np.array([l["tau_min_us"], l["tau_max_us"]])
                 fig.add_trace(go.Scatter(x=xs, y=l["intercept_mTm"] + l["slope_mTm_per_us"] * xs, mode="lines",
-                                         legendgroup="berk_lines", showlegend=first, name="Berkeley: subject lines",
-                                         line=dict(color=BERK_COL, width=1), opacity=0.25,
+                                         legendgroup=f"{site}_lines", showlegend=first, name=f"{site}: subject lines",
+                                         line=dict(color=col, width=1), opacity=0.25,
                                          hovertemplate=f"{l['subject']}<br>%{{x:.0f}} µs: %{{y:.1f}} mT/m<extra></extra>"))
                 first = False
     if "points" in show:
@@ -190,31 +194,31 @@ def add_berkeley(fig, an: dict, show, x_max: float, jitter: bool = True) -> go.F
             x = thr["tau_us"].to_numpy(float)
             if jitter:                                     # small horizontal jitter (seeded), as for our pulses
                 x = x + np.random.default_rng(1).uniform(-6, 6, len(x))
-            fig.add_trace(go.Scatter(x=x, y=thr["G50"], mode="markers", name="Berkeley: thresholds",
-                                     marker=dict(symbol="circle", size=6, color=BERK_COL, opacity=0.35,
+            fig.add_trace(go.Scatter(x=x, y=thr["G50"], mode="markers", name=f"{site}: thresholds",
+                                     marker=dict(symbol="circle", size=6, color=col, opacity=0.35,
                                                  line=dict(width=0)), customdata=hover(thr),
                                      hovertemplate="%{customdata[0]} (%{customdata[1]}, %{customdata[2]} y)<br>"
                                                    "%{x:.0f} µs: %{y:.0f} mT/m<br>%{customdata[3]}<extra></extra>"))
         cc = censored_counts(cen)
         if len(cc):                                         # one triangle per rise time, with the number of No_PNS
             fig.add_trace(go.Scatter(x=cc["tau_us"], y=cc["g_max"], mode="markers+text", text=cc["n"].astype(str),
-                                     textposition="top center", textfont=dict(color=BERK_COL, size=11),
-                                     name="Berkeley: No_PNS (threshold above; number of subjects)",
-                                     marker=dict(symbol="triangle-up-open", size=11, color=BERK_COL),
+                                     textposition="top center", textfont=dict(color=col, size=11),
+                                     name=f"{site}: No_PNS (threshold above; number of subjects)",
+                                     marker=dict(symbol="triangle-up-open", size=11, color=col),
                                      customdata=cc["subjects"],
                                      hovertemplate="No_PNS up to %{y:.0f} mT/m at %{x:.0f} µs<br>%{text} subject(s): "
                                                    "%{customdata}<extra></extra>"))
     m = an["mean"]
     if "mean" in show and len(m) and np.isfinite(m.iloc[0]["intercept_mTm"]):
         r = m.iloc[0]
-        x = np.array([0.0, t_end])                          # dashed part: up to the longest Berkeley rise time only
-        fig.add_trace(go.Scatter(x=x, y=mean_line_values(r, x), mode="lines", legendgroup="berk_mean",
-                                 showlegend=False, line=dict(color=BERK_COL, width=2.5, dash="dash"), hoverinfo="skip"))
+        x = np.array([0.0, t_end])                          # dashed part: up to the longest rise time of the site only
+        fig.add_trace(go.Scatter(x=x, y=mean_line_values(r, x), mode="lines", legendgroup=f"{site}_mean",
+                                 showlegend=False, line=dict(color=col, width=2.5, dash="dash"), hoverinfo="skip"))
         xs = np.array([r["tau_min_us"], r["tau_max_us"]]) if np.isfinite(r["tau_min_us"]) else x
         fig.add_trace(go.Scatter(x=xs, y=mean_line_values(r, xs), mode="lines+markers" if xs[0] == xs[-1] else "lines",
-                                 legendgroup="berk_mean", name=f"Berkeley: mean line ({int(r['n_subjects'])} subjects)",
-                                 line=dict(color=BERK_COL, width=5), marker=dict(size=9, color=BERK_COL),
-                                 hovertemplate="Berkeley mean<br>%{x:.0f} µs: %{y:.1f} mT/m<extra></extra>"))
+                                 legendgroup=f"{site}_mean", name=f"{site}: mean line ({int(r['n_subjects'])} subjects)",
+                                 line=dict(color=col, width=5), marker=dict(size=9, color=col),
+                                 hovertemplate=f"{site} mean<br>%{{x:.0f}} µs: %{{y:.1f}} mT/m<extra></extra>"))
     return fig
 
 

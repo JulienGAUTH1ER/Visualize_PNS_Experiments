@@ -24,7 +24,7 @@ SEL = [("axis", "value"), ("subjects", "value"), ("sexes", "value"), ("age_range
 SEL_NAMES = [n for n, _ in SEL]
 VIEW = [("show", "value"), ("methods", "value"), ("subj_view", "value"), ("tab", "value"), ("sim_models", "value"), ("sim_mean", "value"),
         ("scale_ref", "value"), ("scale_axes", "value"), ("scale_pool", "value"), ("scale_source", "value"), ("scale_method", "value"),
-        ("berk_show", "value"), ("cmp_show", "value")]
+        ("berk_show", "value"), ("ext_sites", "value"), ("cmp_show", "value")]
 VIEW_NAMES = [n for n, _ in VIEW]
 SEVERAL_AXES_TABS = ("line",)          # tabs that can overlay several axes; the others need a single axis
 
@@ -86,10 +86,7 @@ def _line_view(ds: Dataset, sel, v):
         add_mean_threshold_lines(fig, r["mean"], fig.layout.xaxis.range[1])
     r.update(_add_sim_overlay(fig, ds, sel.axis, v))
     if v.get("berk_show"):
-        r["berk"] = ds.berkeley_analysis(sel.axis, v.get("sexes"), v.get("age_range"))
-        if r["berk"] is not None:
-            add_berkeley(fig, r["berk"], v["berk_show"], fig.layout.xaxis.range[1],
-                         jitter="jitter" in (v.get("show") or ()))
+        r["berk"] = _add_external_overlay(fig, ds, sel.axis, v)
     sc = _scale(ds, sel, v)
     if sc is not None:
         r["scale"] = sc
@@ -158,6 +155,22 @@ def _add_sim_overlay(fig, ds: Dataset, axis: str, v) -> dict:
     return r
 
 
+def _ext_sites(ds: Dataset, v) -> list:
+    """External sites ticked in the Display box (default: every site when the value was never set)."""
+    picked = v.get("ext_sites")
+    return [s for s in (ds.external_sites() if picked is None else picked) if s in ds.external_sites()]
+
+
+def _add_external_overlay(fig, ds: Dataset, axis: str, v) -> dict:
+    """Data of the ticked external sites (Berkeley, Erlangen, ...) on the figure, one colour per site:
+    {site: analysis or None (no data on this axis)}."""
+    ans = ds.external_analyses(axis, _ext_sites(ds, v), v.get("sexes"), v.get("age_range"))
+    for an in ans.values():
+        if an is not None:
+            add_berkeley(fig, an, v["berk_show"], fig.layout.xaxis.range[1], jitter="jitter" in (v.get("show") or ()))
+    return ans
+
+
 def _subjects_view(ds: Dataset, sel, v, extra: dict | None = None):
     """(subject-lines figure, 0/1 curves of the highlighted subject or None, per-subject parameters). `extra`, if
     given, receives the simulation overlay data ({"sim", "sim_mean"})."""
@@ -169,11 +182,8 @@ def _subjects_view(ds: Dataset, sel, v, extra: dict | None = None):
     sim = _add_sim_overlay(fig, ds, sel.axis, v)
     if extra is not None:
         extra.update(sim)
-    if v.get("berk_show"):                       # Berkeley overlay (points / subject lines / mean), same as Threshold line
-        an = ds.berkeley_analysis(sel.axis, v.get("sexes"), v.get("age_range"))
-        if an is not None:
-            add_berkeley(fig, an, v["berk_show"], fig.layout.xaxis.range[1],
-                         jitter="jitter" in (v.get("show") or ()))
+    if v.get("berk_show"):                       # external sites (points / subject lines / mean), as on Threshold line
+        _add_external_overlay(fig, ds, sel.axis, v)
     fig2 = None
     if hi:
         ses = ds.sessions(sel.axis)
@@ -281,11 +291,11 @@ def _line_children(ds, sel, v):
         out += _mean_children(r["mean"])
     if "sim" in r:
         out += _sim_children(r["sim"], sel.axis, r.get("sim_mean"), "sim_mean" in r)
-    if "berk" in r:
-        out += _berk_children(r["berk"], sel.axis, ds.berkeley_axes())
-        if "compare" in (v.get("berk_show") or ()) and r["berk"] is not None:
+    for site, an in (r.get("berk") or {}).items():
+        out += _berk_children(an, sel.axis, ds.berkeley_axes(site), site)
+        if "compare" in (v.get("berk_show") or ()) and an is not None:
             out += _berk_compare_children(ds.berkeley_comparison(sel.axis, sel.subjects, v.get("sexes"),
-                                                                 v.get("age_range")))
+                                                                 v.get("age_range"), site))
     if "scale" in r:
         out += _scale_children(r["scale"], sel.axis)
     from ..axis_variants import variant_pairs
@@ -327,12 +337,14 @@ def _variant_children(c, hw) -> list:
 
 
 def _berk_compare_children(c) -> list:
-    """Our thresholds and mean line against Berkeley (berkeley_compare)."""
+    """Our thresholds and mean line against an external site (berkeley_compare; tables keep the column names
+    berkeley_*: they hold the values of the site named in the heading)."""
     from ..berkeley_compare import EQUATIONS
-    eq = html.Ul([html.Li([html.B(n + ": "), html.Code(e)]) for n, e in EQUATIONS],
+    site = c.get("site", "Berkeley")
+    eq = html.Ul([html.Li([html.B(n + ": "), html.Code(e.replace("Berkeley", site))]) for n, e in EQUATIONS],
                  style={"fontSize": "13px", "margin": "4px 0"})
-    notes = ["Same method on both sides (Berkeley has thresholds only): lines = least squares through the session "
-             "thresholds; ours: status ok (G50) and separated (middle of [highest No, lowest Yes]). Berkeley lines are only "
+    notes = [f"Same method on both sides ({site} has thresholds only): lines = least squares through the session "
+             f"thresholds; ours: status ok (G50) and separated (middle of [highest No, lowest Yes]). {site} lines are only "
              "evaluated at rise times they were measured at (no extrapolation); a percentile needs at least 5 lines.",
              "Binomial test: points treated as independent, although several come from the same subject (optimistic).",
              "Our side has too few subjects for a bootstrap: point values only."]
@@ -340,13 +352,16 @@ def _berk_compare_children(c) -> list:
     head = ""
     if len(s):
         r = s.iloc[-1]
-        head = (f"{int(r['n_points'])} of our thresholds: {int(r['n_inside_25_75'])} inside the Berkeley 25-75 % "
+        head = (f"{int(r['n_points'])} of our thresholds: {int(r['n_inside_25_75'])} inside the {site} 25-75 % "
                 f"interval, {int(r['n_below_25'])} below, {int(r['n_above_75'])} above (expected outside: "
                 f"{r['expected_outside']:.1f}; binomial p = {r['p_binomial_outside']:.2f}); median percentile "
                 f"{r['median_percentile']:.0f}")
-    return [html.H4("Our data compared with Berkeley", style=H), html.Div(head, style={"fontWeight": 600}),
+    return [html.H4(f"Our data compared with {site}", style=H),
+            html.Div(f"Columns named berkeley_* hold the {site} values." if site != "Berkeley" else "",
+                     style={"fontSize": "12px", "color": "#6b7280"}),
+            html.Div(head, style={"fontWeight": 600}),
             html.Div("Equations used", style={"fontWeight": 600}), eq, _notes(notes, "#374151"),
-            html.Div("Mean lines (Berkeley: 95 % bootstrap interval)", style={"fontWeight": 600, "marginTop": "6px"}),
+            html.Div(f"Mean lines ({site}: 95 % bootstrap interval)", style={"fontWeight": 600, "marginTop": "6px"}),
             _table(c["lines"].round(3)),
             html.Div("Mean lines at our rise times", style={"fontWeight": 600, "marginTop": "6px"}),
             _table(c["values"].round(3)),
@@ -354,16 +369,16 @@ def _berk_compare_children(c) -> list:
             _table(c["points"].round(2), 10, True)]
 
 
-def _berk_children(an, axis: str, berk_axes) -> list:
-    """Berkeley lines under the figure: equations, mean line, each subject's line, No_PNS per rise time."""
+def _berk_children(an, axis: str, berk_axes, site: str = "Berkeley") -> list:
+    """Lines of an external site under the figure: equations, mean line, each subject's line, No_PNS per rise time."""
     from ..berkeley import BAND_EQUATION
-    from ..mean_lines import MEAN_EQUATIONS_THRESHOLDS as MEAN_EQUATIONS     # Berkeley: thresholds only, no pulses
+    from ..mean_lines import MEAN_EQUATIONS_THRESHOLDS as MEAN_EQUATIONS     # external sites: thresholds only, no pulses
     if an is None:
-        return [html.H4("Berkeley data", style=H),
-                _notes([f"No Berkeley data on axis {axis} (Berkeley axes: {', '.join(berk_axes) or 'none'})."], "#374151")]
+        return [html.H4(f"{site} data", style=H),
+                _notes([f"No {site} data on axis {axis} ({site} axes: {', '.join(berk_axes) or 'none'})."], "#374151")]
     mean, lines = an["mean"], an["lines"]
-    notes = [f"Berkeley subjects after the sex / age filters: {len(an['subjects'])} (the subject filter applies to our "
-             "subjects only). Berkeley gives thresholds only (no pulses): each line is the least-squares line through the "
+    notes = [f"{site} subjects after the sex / age filters: {len(an['subjects'])} (the subject filter applies to our "
+             f"subjects only). {site} gives thresholds only (no pulses): each line is the least-squares line through the "
              "subject's thresholds (ours are fitted on the pulses); No_PNS = censored "
              "(drawn at the highest gradient reachable, min(slew × τ, G_max), never fitted).",
              "Subject lines are drawn over their measured rise times only.",
@@ -371,7 +386,7 @@ def _berk_children(an, axis: str, berk_axes) -> list:
     if len(mean):
         r = mean.iloc[0]
         if r["status"] == "too_few_lines":
-            notes.append("No mean line: fewer than 2 Berkeley subjects have a line on this axis.")
+            notes.append(f"No mean line: fewer than 2 {site} subjects have a line on this axis.")
         if r["subjects_without_line"]:
             notes.append(f"Without a line (one rise time with a threshold), not in the mean: {r['subjects_without_line']}.")
         bad = lines[lines["status"] == "not_physiological"]["subject"].tolist()
@@ -380,12 +395,12 @@ def _berk_children(an, axis: str, berk_axes) -> list:
                          f"{', '.join(bad)}.")
     eq = html.Ul([html.Li([html.B(n + ": "), html.Code(e)]) for n, e in MEAN_EQUATIONS],
                  style={"fontSize": "13px", "margin": "4px 0"})
-    mt = mean.assign(subject="Berkeley mean")[["subject", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us",
+    mt = mean.assign(subject=f"{site} mean")[["subject", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us",
                                                "n_subjects", "tau_min_us", "tau_max_us", "status"]]
     lt = lines[["subject", "rise_times_us", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us", "status"]]
     s = an["thresholds"].groupby("tau_us").size().rename("thresholds").to_frame().join(
         an["censored"].groupby("tau_us").size().rename("No_PNS"), how="outer").fillna(0).astype(int).reset_index()
-    return [html.H4("Berkeley data", style=H), html.Div("Equations used", style={"fontWeight": 600}), eq,
+    return [html.H4(f"{site} data", style=H), html.Div("Equations used", style={"fontWeight": 600}), eq,
             _notes(notes, "#374151"), _table(pd.concat([mt, lt], ignore_index=True).round(3), 10, True),
             html.Div("Values per rise time", style={"fontWeight": 600, "marginTop": "6px"}), _table(s)]
 
@@ -401,19 +416,21 @@ def _scale_children(sc: dict, axis: str) -> list:
     who = []
     if sc["source"] in ("ours", "both"):
         who.append(f"ours: {', '.join(sc['subjects']) or 'none'}")
-    if sc["source"] in ("Berkeley", "both"):
-        who.append(f"Berkeley: {len(sc['berk_subjects'])} subjects (sex / age filters)")
+    if sc["source"] != "ours":
+        site = "external sites" if sc["source"] == "both" else sc["source"]
+        who.append(f"{site}: {len(sc['berk_subjects'])} subjects (sex / age filters)")
     notes = [f"Reference: simulation {sc['reference']} (lowest simulated threshold, gradient norm). "
              f"Axes used for α: {', '.join(res['axes']) or 'none'}. Measured data: {'; '.join(who)} ({pool}).",
-             "Measured thresholds: status ok (G50) and separated (middle of [highest No, lowest Yes]); Berkeley: its "
-             "values. Only rise times inside the simulated range are used (no extrapolation).",
+             "Measured thresholds: status ok (G50) and separated (middle of [highest No, lowest Yes]); external sites: "
+             "their values. Only rise times inside the simulated range are used (no extrapolation).",
              ("Censored method (Tobit): the sessions without a threshold are used: no stimulation up to g_max -> "
               "threshold above g_max, stimulation from the lowest gradient -> threshold below it "
               f"({res.get('n_censored', 0)} such sessions). Per-axis ratio intervals are not computed with this method."
               if res.get("method") == "censored" else
               "Geometric mean: no_stimulation / No_PNS (and all_stimulation) are left out (counted below): α is biased "
               "low by leaving out the least sensitive. The censored method uses them."),
-             "Berkeley has only X, Y, Z: combined axes come from our data only."]
+             "External sites have only X, Y, Z (their shifted axes never enter α): combined axes come from our data "
+             "only."]
     if res.get("no_model"):
         notes.append(f"Left out (sex unknown, no model to compare with): {', '.join(res['no_model'])}.")
     if res.get("n_boot") and sc["source"] in ("ours", "both"):
@@ -424,7 +441,7 @@ def _scale_children(sc: dict, axis: str) -> list:
                      "subjects is not possible).")
     if res["pool"] == "mean" and sc["source"] != "ours":
         notes.append("Mean of the subjects: per source, kept only where EVERY selected subject has a threshold "
-                     "(few Berkeley points).")
+                     "(few external points).")
     if res["status"] != "ok":
         notes.append("No measured threshold on the chosen axes inside the simulated rise times: no factor.")
         return [html.H4("Scale factor simulation → measurement", style=H), _notes(notes, "#92400e")]
@@ -448,7 +465,8 @@ def _scale_children(sc: dict, axis: str) -> list:
                            "α per source", style={"fontWeight": 600, "marginTop": "6px"}), _table(bs.round(3))]
     df = res.get("difference")
     if df is not None and len(df):
-        extra += [html.Div("Ours vs Berkeley (same axes; bootstrap)", style={"fontWeight": 600, "marginTop": "6px"}),
+        extra += [html.Div("Ours vs each external site (same axes; bootstrap)",
+                           style={"fontWeight": 600, "marginTop": "6px"}),
                   _table(df.round(3))]
     return [html.H4("Scale factor simulation → measurement", style=H),
             html.Div(head, style={"fontWeight": 600, "margin": "4px 0"}),
@@ -565,7 +583,8 @@ def _mpl_export(ds: Dataset, sel, v, ext):
             sim_mean = ds.simulation_mean(sel.axis) if v.get("sim_mean") else None
             sc = _scale(ds, sel, v)
             scaled = sc["curves"] if sc is not None and sc["curves"] else None
-            berk = ds.berkeley_analysis(sel.axis, v.get("sexes"), v.get("age_range")) if v.get("berk_show") else None
+            berk = (list(ds.external_analyses(sel.axis, _ext_sites(ds, v), v.get("sexes"), v.get("age_range")).values())
+                    if v.get("berk_show") else None)
             plots.plot_axis_line(r["df"], r["curve"], r["params"], ses[ses["subject"].isin(sel.subjects)], out,
                                  mean=mean, sim=sim, sim_mean=sim_mean, sim_scaled=scaled,
                                  berkeley=(berk, v["berk_show"]) if berk is not None else None, axis=sel.axis,
@@ -580,7 +599,8 @@ def _mpl_export(ds: Dataset, sel, v, ext):
             name = f"curves_{_safe(subj)}_{_safe(sel.axis)}"
         elif tab == "subjects":
             sc, _ = ds.subject_lines(sel)
-            berk = ds.berkeley_analysis(sel.axis, v.get("sexes"), v.get("age_range")) if v.get("berk_show") else None
+            berk = (list(ds.external_analyses(sel.axis, _ext_sites(ds, v), v.get("sexes"), v.get("age_range")).values())
+                    if v.get("berk_show") else None)
             sim = ds.simulation_min(sel.axis, v.get("sim_models")) if v.get("sim_models") else None
             sim_mean = ds.simulation_mean(sel.axis) if v.get("sim_mean") else None
             plots.plot_subject_lines(ds.df(sel), sc, out, sel.axis, sim=sim, sim_mean=sim_mean,
@@ -689,14 +709,18 @@ def create_app(cfg) -> Dash:
                                           "value": "mean", "disabled": len(ds.simulation_models()) < 2}]),
                   html.Div("" if ds.simulation_models() else "No simulation: run `python -m pns_glm.cli import-simulations`.",
                            style={"fontSize": "12px", "color": "#6b7280"}),
-                  lab("Berkeley data (X, Y, Z; Threshold line and Subjects tabs)", dcc.Checklist(
+                  lab("External sites (Threshold line and Subjects tabs)", dcc.Checklist(
+                      id="ext_sites", value=ds.external_sites()[:1], inline=True,
+                      options=[{"label": f" {s} ({', '.join(ds.berkeley_axes(s))})", "value": s}
+                               for s in ds.external_sites()])),
+                  lab("External data shown", dcc.Checklist(
                       id="berk_show", value=[],
                       options=[{"label": " thresholds and No_PNS", "value": "points", "disabled": not len(ds.berk)},
                                {"label": " subject lines", "value": "lines", "disabled": not len(ds.berk)},
                                {"label": " mean line + 25-75 % band", "value": "mean", "disabled": not len(ds.berk)},
                                {"label": " compare with our data (tables)", "value": "compare",
                                 "disabled": not len(ds.berk)}])),
-                  html.Div("" if len(ds.berk) else "No Berkeley data: see berkeley.dir in config.yaml.",
+                  html.Div("" if len(ds.berk) else "No external data: see berkeley.dir and external_sites in config.yaml.",
                            style={"fontSize": "12px", "color": "#6b7280"}),
                   lab("Scale factor α = measured / simulated (Threshold line tab)", dcc.Dropdown(
                       id="scale_ref", placeholder="off",
@@ -710,9 +734,9 @@ def create_app(cfg) -> Dash:
                                {"label": " censored (Tobit: uses them)", "value": "censored"}])),
                   lab("Measured data used for α", dcc.RadioItems(
                       id="scale_source", value="ours",
-                      options=[{"label": " ours", "value": "ours"},
-                               {"label": " Berkeley (X, Y, Z)", "value": "Berkeley", "disabled": not len(ds.berk)},
-                               {"label": " both", "value": "both", "disabled": not len(ds.berk)}])),
+                      options=[{"label": " ours", "value": "ours"}]
+                      + [{"label": f" {s} (X, Y, Z)", "value": s} for s in ds.external_sites()]
+                      + [{"label": " ours + every external site", "value": "both", "disabled": not len(ds.berk)}])),
                   lab("Axes used to estimate α", dcc.Checklist(
                       id="scale_axes", options=ds.simulation_axes(), inline=True,
                       value=ds.simulation_axes())),          # default: every axis both simulated and measured

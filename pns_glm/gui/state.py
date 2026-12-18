@@ -70,7 +70,7 @@ class Dataset:
                  base_spec: ModelSpec | None = None, lines_cfg: dict | None = None, hardware: dict | None = None,
                  simulations: pd.DataFrame | None = None, berkeley: pd.DataFrame | None = None):
         self.cfg, self._inject, self._inject_issues, self._inject_sim = cfg, pulses, issues, simulations
-        self._inject_berk = berkeley                       # Berkeley session table (berkeley.berkeley_sessions)
+        self._inject_berk = berkeley                       # external sites' session table (berkeley.berkeley_sessions)
         raw = cfg.raw if cfg is not None else {}
         self.base_spec = base_spec or (cfg.model_spec if cfg is not None else ModelSpec())
         lc = lines_cfg if lines_cfg is not None else (raw.get("lines", {}) or {})
@@ -109,7 +109,8 @@ class Dataset:
         return load_simulations(simulation_options(self.cfg.raw, PROJECT_DIR)["file"])
 
     def _load_berkeley(self) -> pd.DataFrame:
-        """Berkeley session table (`berkeley.load_berkeley`); empty if there is no Berkeley file."""
+        """Session table of every external site, column `site` (`berkeley.load_berkeley`); empty if there is no
+        file."""
         from ..berkeley import SESSION_COLUMNS, load_berkeley
         if self._inject_berk is not None:
             return self._inject_berk.copy()
@@ -118,22 +119,46 @@ class Dataset:
         from ..config import PROJECT_DIR
         return load_berkeley(self.cfg.raw, PROJECT_DIR)["sessions"]
 
-    def berkeley_comparison(self, axis: str, subjects, sexes=None, age_range=None) -> dict | None:
-        """Our thresholds (`subjects`) vs Berkeley (sex / age filters) on `axis` (`berkeley_compare`); None if Berkeley
-        has no data on this axis."""
-        from ..berkeley import berkeley_options, select_berkeley_subjects
-        from ..berkeley_compare import compare_with_berkeley
-        if axis not in self.berkeley_axes():
-            return None
-        opt = berkeley_options(self.cfg.raw if self.cfg is not None else {})
+    # ------------------------------------------------------------------ external sites (Berkeley, Erlangen, ...)
+    def external_sites(self) -> list:
+        """Names of the external sites with data, in the order of config.yaml (Berkeley first)."""
+        return list(pd.unique(self.berk["site"].fillna("Berkeley"))) if len(self.berk) else []
+
+    def site_sessions(self, site: str | None = None) -> pd.DataFrame:
+        """Session table of one external site (None: the first one, i.e. Berkeley when present)."""
+        if not len(self.berk):
+            return self.berk
+        site = site or self.external_sites()[0]
+        return self.berk[self.berk["site"].fillna("Berkeley") == site]
+
+    def _site_options(self, site: str) -> dict:
+        from ..berkeley import external_site_options, site_options
+        opts = {o["name"]: o for o in external_site_options(self.cfg.raw if self.cfg is not None else {})}
+        return opts.get(site) or site_options(site, {})
+
+    def _external_age_range(self, age_range):
+        """Age filter for the external subjects: None when the slider covers the whole range of our subjects."""
         full = self.ranges()["age"]
-        ar = age_range if age_range and (age_range[0] > full[0] or age_range[1] < full[1]) else None
-        bsub = select_berkeley_subjects(self.berk[self.berk["axis"] == axis], sexes, ar)
+        return age_range if age_range and (age_range[0] > full[0] or age_range[1] < full[1]) else None
+
+    def berkeley_comparison(self, axis: str, subjects, sexes=None, age_range=None, site: str | None = None) -> dict | None:
+        """Our thresholds (`subjects`) vs an external site (sex / age filters) on `axis` (`berkeley_compare`); None if
+        that site has no data on this axis."""
+        from ..berkeley import select_berkeley_subjects
+        from ..berkeley_compare import compare_with_berkeley
+        site = site or (self.external_sites() or ["Berkeley"])[0]
+        if axis not in self.berkeley_axes(site):
+            return None
+        opt = self._site_options(site)
+        ses = self.site_sessions(site)
+        bsub = select_berkeley_subjects(ses[ses["axis"] == axis], sexes, self._external_age_range(age_range))
         with self._lock:
-            key = ("berk_cmp", axis, tuple(subjects), bsub)
+            key = ("berk_cmp", site, axis, tuple(subjects), bsub)
             if key not in self._lines:
-                self._lines[key] = compare_with_berkeley(self.sessions(axis), self.berk, [axis], list(subjects), bsub,
-                                                         opt["compare_n_boot"], opt["compare_seed"])
+                c = compare_with_berkeley(self.sessions(axis), ses, [axis], list(subjects), bsub,
+                                          opt["compare_n_boot"], opt["compare_seed"])
+                c["site"] = site
+                self._lines[key] = c
             return self._lines[key]
 
     def variant_comparison(self, base: str, variant: str, subjects) -> dict:
@@ -145,24 +170,30 @@ class Dataset:
                 self._lines[key] = compare_variant(self.pulses, self.sessions_all(), base, variant, list(subjects))
             return self._lines[key]
 
-    def berkeley_axes(self) -> list:
-        return sorted(self.berk["axis"].unique(), key=axis_sort_key) if len(self.berk) else []
+    def berkeley_axes(self, site: str | None = None) -> list:
+        """Axes of one external site (None: of every site)."""
+        b = self.berk if site is None else self.site_sessions(site)
+        return sorted(b["axis"].unique(), key=axis_sort_key) if len(b) else []
 
-    def berkeley_analysis(self, axis: str, sexes=None, age_range=None):
-        """Berkeley subjects passing the sex / age filters on `axis`: thresholds, censored (No_PNS), subject lines,
-        mean line (`berkeley.berkeley_line_analysis`, project method unchanged) and 25-75 % band. None if Berkeley has
-        no data on this axis."""
+    def berkeley_analysis(self, axis: str, sexes=None, age_range=None, site: str | None = None):
+        """Subjects of an external site (None: the first, Berkeley) passing the sex / age filters on `axis`: thresholds,
+        censored (No_PNS), subject lines, mean line (`berkeley.berkeley_line_analysis`, project method unchanged) and
+        25-75 % band. None if that site has no data on this axis."""
         from ..berkeley import berkeley_line_analysis, line_band, select_berkeley_subjects
-        if axis not in self.berkeley_axes():
+        site = site or (self.external_sites() or ["Berkeley"])[0]
+        if axis not in self.berkeley_axes(site):
             return None
-        full = self.ranges()["age"]
-        ar = age_range if age_range and (age_range[0] > full[0] or age_range[1] < full[1]) else None
-        subs = select_berkeley_subjects(self.berk[self.berk["axis"] == axis], sexes, ar)
-        r = berkeley_line_analysis(self.berk, [axis], subs)
-        taus = self.berk.loc[self.berk["axis"] == axis, "tau_us"]
+        ses = self.site_sessions(site)
+        subs = select_berkeley_subjects(ses[ses["axis"] == axis], sexes, self._external_age_range(age_range))
+        r = berkeley_line_analysis(ses, [axis], subs)
+        taus = ses.loc[ses["axis"] == axis, "tau_us"]
         r["band"] = line_band(r["lines"], np.linspace(taus.min(), taus.max(), 81)) if len(taus) else None
-        r["subjects"], r["axis"] = subs, axis
+        r["subjects"], r["axis"], r["site"] = subs, axis, site
         return r
+
+    def external_analyses(self, axis: str, sites, sexes=None, age_range=None) -> dict:
+        """{site: berkeley_analysis (None if the site has no data on this axis)} for the ticked sites."""
+        return {s: self.berkeley_analysis(axis, sexes, age_range, s) for s in (sites or []) if s in self.external_sites()}
 
     def simulation_models(self) -> list:
         return sorted(self.sim["model"].unique()) if len(self.sim) else []
@@ -178,7 +209,10 @@ class Dataset:
         return sorted({a for a in set(self.sim["axis"]) & set(self.axes()) if not axis_variant(a)},
                       key=axis_sort_key) if len(self.sim) else []
 
-    SCALE_SOURCES = ("ours", "Berkeley", "both")
+    @property
+    def SCALE_SOURCES(self) -> tuple:
+        """ours | one external site | both (ours + every external site)."""
+        return ("ours", *self.external_sites(), "both") if len(self.berk) else ("ours", "Berkeley", "both")
 
     def scale_options(self) -> dict:
         from ..simulations import simulation_options
@@ -187,8 +221,9 @@ class Dataset:
     def scale_factor(self, reference: str, axes, subjects, pool: str = "subjects", source: str = "ours",
                      berk_subjects=None, n_boot: int | None = None, method: str = "geometric") -> dict:
         """Single factor alpha = measured / simulated (`scale_factor.scale_factor`) on `axes`. Measured thresholds
-        (ok -> G50, separated -> bracket midpoint; Berkeley: its values) of `subjects` (ours) and / or `berk_subjects`
-        (Berkeley; None = all) according to `source` (ours | Berkeley | both); errors on every simulated axis.
+        (ok -> G50, separated -> bracket midpoint; external sites: their values) of `subjects` (ours) and / or
+        `berk_subjects` (external subjects; None = all) according to `source` (ours | <site> | both = ours + every
+        site); errors on every simulated axis.
         no_stimulation / No_PNS (and our all_stimulation) are counted (method geometric) or used as censored values
         (method censored). Bootstrap (pool subjects): simulations.scale_n_boot (scale_n_boot_censored for the censored
         method, slower). Cached."""
@@ -209,9 +244,10 @@ class Dataset:
                 d["site"] = "ours"
                 d["sex"] = d["subject"].map(sex)
             thr.append(t); cen.append(c); subs += list(subjects)
-        if source in ("Berkeley", "both") and len(self.berk):
-            b = self.berk
-            bs = list(b["subject"].unique()) if berk_subjects is None else list(berk_subjects)
+        if source != "ours" and len(self.berk):
+            b = self.berk if source == "both" else self.site_sessions(source)
+            bs = list(b["subject"].unique()) if berk_subjects is None else \
+                [x for x in berk_subjects if x in set(b["subject"])]
             thr.append(b[(b["status"] == "ok") & b["G50"].notna()])
             cen.append(b[b["status"] == "no_stimulation"].assign(g_min=np.nan))
             subs += bs

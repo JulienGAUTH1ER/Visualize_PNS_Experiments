@@ -306,83 +306,101 @@ def cmd_run_all(args) -> int:
     return 0
 
 
+def _external_sites(b: dict, wanted) -> list:
+    """Sites of load_berkeley with data, restricted to `wanted` (names, any case) when given."""
+    have = list(dict.fromkeys(b["sessions"]["site"])) if len(b["sessions"]) else []
+    if wanted:
+        w = {x.lower() for x in wanted}
+        have = [h for h in have if h.lower() in w]
+    return have
+
+
 def cmd_berkeley(args) -> int:
-    """Berkeley thresholds: data summary, quality checks, threshold line of each subject and mean line (same method as
-    `mean-lines`). CSV files in <output_dir>/berkeley/."""
+    """Thresholds of the external sites (Berkeley, Erlangen, ...): data summary, quality checks, threshold line of each
+    subject and mean line (same method as `mean-lines`), one site at a time. CSV files in <output_dir>/<site>/."""
+    from .axes import axis_sort_key
     from .berkeley import berkeley_line_analysis, berkeley_summary, load_berkeley, select_berkeley_subjects
     from .config import PROJECT_DIR
-    from .mean_lines import MEAN_EQUATIONS_THRESHOLDS as MEAN_EQUATIONS     # Berkeley: thresholds only
+    from .mean_lines import MEAN_EQUATIONS_THRESHOLDS as MEAN_EQUATIONS     # external sites: thresholds only
     cfg = load_config(args.config)
     b = load_berkeley(cfg.raw, PROJECT_DIR)
-    if b["raw"].empty:
-        print(f"no Berkeley file in {b['options']['dir']} (berkeley.dir / berkeley.file_pattern in config.yaml)"); return 1
-    ses = b["sessions"]
-    subs = select_berkeley_subjects(ses, args.sexes, (args.age_min, args.age_max))
-    r = berkeley_line_analysis(ses, args.axes or list(dict.fromkeys(b["options"]["axis_map"].values())), subs)
-    out = cfg.ensure_output_dir() / "berkeley"
-    out.mkdir(exist_ok=True)
-    summ = berkeley_summary(b["raw"])
-    for name, df in (("data_summary", summ), ("quality_checks", b["issues"]), ("sessions", ses),
-                     ("subject_threshold_lines", r["lines"]), ("mean_threshold_lines", r["mean"])):
-        df.to_csv(out / f"berkeley_{name}.csv", index=False)
-    excl = b["options"]["exclude"]
-    print(f"Berkeley: {ses['subject'].nunique()} subject(s), {len(subs)} after the filters; "
-          f"{(ses['status'] == 'ok').sum()} thresholds, {(ses['status'] == 'no_stimulation').sum()} No_PNS (censored); "
-          f"{len(excl)} excluded cell rule(s)")
-    print("\nData per axis x rise time")
-    print(summ.round(1).to_string(index=False))
-    print("\nQuality checks (nothing removed; use berkeley.exclude in config.yaml)")
-    print(b["issues"].round(1).to_string(index=False) if len(b["issues"]) else "  none")
-    print("\nEquations")
+    sites = _external_sites(b, args.sites)
+    if not sites:
+        print("no external-site file found (berkeley.dir / external_sites in config.yaml, or --sites)"); return 1
+    print("Equations")
     for name, eq in MEAN_EQUATIONS:
         print(f"  {name}: {eq}")
-    print("\nLine of each subject x axis")
-    print(r["lines"][["subject", "axis", "rise_times_us", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us", "status"]]
-          .round(3).to_string(index=False))
-    print("\nMean line of the subjects per axis")
-    print(r["mean"].drop(columns=["intercept_mTm", "subjects"]).round(3).to_string(index=False))
-    print(f"\n-> {out}")
+    for site in sites:
+        ses = b["sessions"][b["sessions"]["site"] == site]
+        raw, iss, opt = b["raw"][b["raw"]["site"] == site], b["issues"][b["issues"]["site"] == site], b["sites"][site]
+        subs = select_berkeley_subjects(ses, args.sexes, (args.age_min, args.age_max))
+        axes = args.axes or sorted(ses["axis"].unique(), key=axis_sort_key)       # shifted axes included
+        r = berkeley_line_analysis(ses, axes, subs)
+        out = cfg.ensure_output_dir() / site.lower()
+        out.mkdir(exist_ok=True)
+        summ = berkeley_summary(raw)
+        for name, df in (("data_summary", summ), ("quality_checks", iss), ("sessions", ses),
+                         ("subject_threshold_lines", r["lines"]), ("mean_threshold_lines", r["mean"])):
+            df.to_csv(out / f"{site.lower()}_{name}.csv", index=False)
+        print(f"\n==================== {site} ====================")
+        print(f"{site}: {ses['subject'].nunique()} subject(s), {len(subs)} after the filters; "
+              f"{(ses['status'] == 'ok').sum()} thresholds, {(ses['status'] == 'no_stimulation').sum()} No_PNS "
+              f"(censored); {len(opt['exclude'])} excluded cell rule(s)")
+        print("\nData per axis x rise time")
+        print(summ.drop(columns=["site"]).round(1).to_string(index=False))
+        print("\nQuality checks (nothing removed; use exclude in config.yaml)")
+        print(iss.drop(columns=["site"]).round(1).to_string(index=False) if len(iss) else "  none")
+        print("\nLine of each subject x axis")
+        print(r["lines"][["subject", "axis", "rise_times_us", "rheobase_mTm", "slope_mTm_per_us", "chronaxie_us",
+                          "status"]].round(3).to_string(index=False))
+        print("\nMean line of the subjects per axis")
+        print(r["mean"].drop(columns=["intercept_mTm", "subjects"]).round(3).to_string(index=False))
+        print(f"\n-> {out}")
     return 0
 
 
 def cmd_compare_berkeley(args) -> int:
-    """Our thresholds and mean lines against Berkeley's (axes X, Y, Z), see berkeley_compare.py. CSV in
-    <output_dir>/berkeley/compare_*.csv."""
+    """Our thresholds and mean lines against each external site's (axes X, Y, Z), see berkeley_compare.py. CSV in
+    <output_dir>/<site>/compare_*.csv."""
     from .berkeley import load_berkeley, select_berkeley_subjects
     from .berkeley_compare import EQUATIONS, compare_with_berkeley
     from .config import PROJECT_DIR
     from .subject_curves import fit_all_sessions
     cfg = load_config(args.config)
     b = load_berkeley(cfg.raw, PROJECT_DIR)
-    if b["sessions"].empty:
-        print("no Berkeley data (berkeley.dir in config.yaml)"); return 1
+    sites = _external_sites(b, args.sites)
+    if not sites:
+        print("no external-site data (berkeley.dir / external_sites in config.yaml, or --sites)"); return 1
     res = load_dataset(cfg)
     if res.pulses.empty:
         print("no pulse found"); return 1
     ses = fit_all_sessions(res.pulses, float((cfg.raw.get("lines", {}) or {}).get("level", 0.95)), with_ci=False)
     ours = args.subjects or sorted(ses["subject"].unique())
-    bsub = select_berkeley_subjects(b["sessions"], args.sexes, (args.age_min, args.age_max))
-    opt = b["options"]
-    axes = args.axes or list(dict.fromkeys(opt["axis_map"].values()))
-    c = compare_with_berkeley(ses, b["sessions"], axes, ours, bsub, opt["compare_n_boot"], opt["compare_seed"])
-    out = cfg.ensure_output_dir() / "berkeley"
-    out.mkdir(exist_ok=True)
-    for k in ("points", "summary", "lines", "values"):
-        c[k].to_csv(out / f"compare_{k}.csv", index=False)
-    print(f"Our subjects: {', '.join(ours)} | Berkeley subjects: {len(bsub)} | bootstrap: {opt['compare_n_boot']} "
-          f"replicates, seed {opt['compare_seed']}")
-    print("\nEquations")
+    print("Equations (Berkeley = the external site named above each block)")
     for n, e in EQUATIONS:
         print(f"  {n}: {e}")
-    print("\nOur thresholds in the Berkeley distribution (same rise time)")
-    print(c["summary"].round(3).to_string(index=False))
-    print("\nMean lines (Berkeley 95 % bootstrap interval)")
-    print(c["lines"].round(2).to_string(index=False))
-    print("\nMean lines at our rise times")
-    print(c["values"].round(2).to_string(index=False))
-    print("\nEach of our thresholds")
-    print(c["points"].round(1).to_string(index=False))
-    print(f"\n-> {out}")
+    for site in sites:
+        bses = b["sessions"][b["sessions"]["site"] == site]
+        bsub = select_berkeley_subjects(bses, args.sexes, (args.age_min, args.age_max))
+        opt = b["sites"][site]
+        axes = args.axes or list(dict.fromkeys(opt["axis_map"].values()))
+        c = compare_with_berkeley(ses, bses, axes, ours, bsub, opt["compare_n_boot"], opt["compare_seed"])
+        out = cfg.ensure_output_dir() / site.lower()
+        out.mkdir(exist_ok=True)
+        for k in ("points", "summary", "lines", "values"):
+            c[k].to_csv(out / f"compare_{k}.csv", index=False)
+        print(f"\n==================== {site} ====================")
+        print(f"Our subjects: {', '.join(ours)} | {site} subjects: {len(bsub)} | bootstrap: {opt['compare_n_boot']} "
+              f"replicates, seed {opt['compare_seed']} (columns berkeley_* = {site})")
+        print(f"\nOur thresholds in the {site} distribution (same rise time)")
+        print(c["summary"].round(3).to_string(index=False))
+        print(f"\nMean lines ({site} 95 % bootstrap interval)")
+        print(c["lines"].round(2).to_string(index=False))
+        print("\nMean lines at our rise times")
+        print(c["values"].round(2).to_string(index=False))
+        print("\nEach of our thresholds")
+        print(c["points"].round(1).to_string(index=False))
+        print(f"\n-> {out}")
     return 0
 
 
@@ -585,18 +603,21 @@ def main(argv=None) -> int:
                     help="right end of the rise-time axis of the figures (us); default: config.yaml display")
     ml.add_argument("--no-figures", action="store_true", help="skip the figures")
     ml.set_defaults(func=cmd_mean_lines)
-    bk = sub.add_parser("berkeley", help="Berkeley thresholds: checks, subject lines and mean line (as mean-lines)")
+    bk = sub.add_parser("berkeley", help="external sites (Berkeley, Erlangen, ...): checks, subject lines and mean "
+                                         "line (as mean-lines)")
     bk.add_argument("--config", default=None)
-    bk.add_argument("--axes", nargs="+", default=None, help="default: the axes of config.yaml berkeley.axis_map")
+    bk.add_argument("--sites", nargs="+", default=None, help="external sites (default: every site with data)")
+    bk.add_argument("--axes", nargs="+", default=None, help="default: every axis of the site, shifted ones included")
     bk.add_argument("--sexes", nargs="+", default=None, help="F and/or M (default: both)")
     bk.add_argument("--age-min", type=float, default=0.0)
     bk.add_argument("--age-max", type=float, default=200.0)
     bk.set_defaults(func=cmd_berkeley)
-    cb = sub.add_parser("compare-berkeley", help="our thresholds and mean lines against Berkeley's (X, Y, Z)")
+    cb = sub.add_parser("compare-berkeley", help="our thresholds and mean lines against each external site's (X, Y, Z)")
     cb.add_argument("--config", default=None)
+    cb.add_argument("--sites", nargs="+", default=None, help="external sites (default: every site with data)")
     cb.add_argument("--axes", nargs="+", default=None, help="default: the axes of config.yaml berkeley.axis_map")
     cb.add_argument("--subjects", nargs="+", default=None, help="our subjects (default: all)")
-    cb.add_argument("--sexes", nargs="+", default=None, help="Berkeley subjects: F and/or M (default: both)")
+    cb.add_argument("--sexes", nargs="+", default=None, help="external subjects: F and/or M (default: both)")
     cb.add_argument("--age-min", type=float, default=0.0)
     cb.add_argument("--age-max", type=float, default=200.0)
     cb.set_defaults(func=cmd_compare_berkeley)
