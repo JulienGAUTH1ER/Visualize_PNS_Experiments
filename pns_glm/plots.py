@@ -249,7 +249,7 @@ def _berkeley_overlay(ax, an, show, x_max):
     from .berkeley import site_colour
     site = an.get("site") or "Berkeley"
     col = site_colour(site)
-    if "mean" in show and an.get("band") is not None and an["band"]["lo_mTm"].notna().any():
+    if "band" in show and an.get("band") is not None and an["band"]["lo_mTm"].notna().any():
         b = an["band"].dropna(subset=["lo_mTm"])
         ax.fill_between(b["tau_us"], b["lo_mTm"], b["hi_mTm"], color=col, alpha=0.15, lw=0, zorder=2,
                         label=f"{site}: 25-75 % of the subjects' lines")

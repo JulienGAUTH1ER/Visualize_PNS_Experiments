@@ -140,15 +140,16 @@ Status values. Model: `ok | no_data | no_stimulation | all_stimulation | not_con
 is never replaced by an invented number: the bracket or the censoring is reported instead.
 
 ## 6. Interactive GUI (`python -m pns_glm.cli gui`, then open http://127.0.0.1:8050)
-* **Left column:** subjects (empty = all), sex and age filters; axis; covariates (age, sex, BMI), covariate x tau terms, GLM or
-  mixed model, penalty; covariate values of the line (sliders / menu, instant, no refit); display options; uncertainty
-  (bootstrap); exports.
+* **Left column (sidebar):** sections that open and close by clicking their title, choices in drop-down menus. Open at
+  start: Data, Subjects (empty = all; sex and age filters), Axis, Our data on the figure, Export. Closed at start:
+  Simulations, External sites, Scale factor α, Model (GLM or mixed, covariates age / sex / BMI, covariate x tau terms,
+  penalty), Covariate values of the line (sliders / menu, instant, no refit), Uncertainty (bootstrap).
 * **Threshold line:** G50(tau) + band, pulses (red = stimulated, green = not stimulated), individual G50 with 95% CI, parameter table.
   Display option **mean threshold line of the subjects**: each selected subject's straight line through its thresholds (dotted)
   and their mean line (black, solid where every line was measured), with the equations and a table (section 11).
-  **Simulations** (Display box): tick a body model to draw its lowest simulated threshold on the axis (section 12).
+  **Simulations** (sidebar): tick a body model to draw its lowest simulated threshold on the axis (section 12).
 * **Subjects:** line of each subject (solid = mixed, dashed = separate), highlight one subject and see its 0/1 curves per rise time.
-  The **Simulations** of the Display box are drawn here too (same curves and table as on the Threshold line tab).
+  The **Simulations** of the sidebar are drawn here too (same curves and table as on the Threshold line tab).
 * **Model & data:** coefficients, flags, data-quality messages.
 * **Bootstrap on demand (uncertainty only, it never changes a value):** press *Compute bootstrap* (subjects are resampled, 200 replicates by default, from a few seconds to a minute).
   The result is cached for that model and those covariate values; moving a covariate afterwards falls back to the delta-method band
@@ -161,7 +162,7 @@ is never replaced by an invented number: the bracket or the censoring is reporte
 figure, one colour per axis: session
 thresholds (filled = G50, open = middle of the bracket, triangle = no stimulation up to that gradient), mean line of
 the subjects (thick over their common rise times, dashed beyond), optional subject lines and α × simulation (the
-scale factor of the Display box, applied to every axis shown), and a table of the mean lines (rheobase, chronaxie).
+scale factor of the sidebar, applied to every axis shown), and a table of the mean lines (rheobase, chronaxie).
 What is drawn is chosen under “Several axes”, which appears below the menu. The Subjects and Model & data tabs, the
 bootstrap and the ZIP export need a single axis.
 The figure exports as png / svg / pdf or interactive HTML.
@@ -287,7 +288,7 @@ Option **mean of the models**: arithmetic mean of these lowest thresholds over a
 `G_mean(tau) = mean over models m of G_sim,m(tau)`, on the rise times simulated by every model (none if a model lacks the axis).
 `simulations/` is not versioned.
 
-**Single scale factor** (Display box, "Scale factor α", module `scale_factor.py`): one factor between a simulation
+**Single scale factor** (sidebar, "Scale factor α", module `scale_factor.py`): one factor between a simulation
 reference (a model, or the mean of the models) and the measured session thresholds (ok -> G50, separated -> bracket
 midpoint; no_stimulation left out) of the selected subjects, on the axes ticked under "Axes used to estimate α" (default: every axis that is both simulated and measured):
 
@@ -341,10 +342,10 @@ as our shifted sessions (same subject number = same person in every sub-folder).
   least-squares line, then the mean of the intercepts and of the slopes.
 * `python -m pns_glm.cli berkeley [--sites Berkeley Erlangen] [--axes X Y Z] [--sexes F M] [--age-min A] [--age-max B]`:
   summary, checks, lines per site, CSV files in `outputs/<site>/`.
-* GUI, Display box, "External sites" (tick Berkeley and / or Erlangen) and "External data shown" (Threshold line and
+* GUI, sidebar section "External sites" (pick Berkeley and / or Erlangen, then what is shown; Threshold line and
   Subjects tabs; every axis a site has, shifted ones included): thresholds and No_PNS (one colour per site: Berkeley
   orange, Erlangen teal; semi-transparent), each subject's line over its measured rise times, mean line (solid over the rise times measured by
-  every line, dashed elsewhere) and the 25-75 % band of the subjects' lines (at each rise time, percentiles of
+  every line, dashed elsewhere) and, as a separate option, the 25-75 % band of the subjects' lines (at each rise time, percentiles of
   `a_s + b_s * tau` over the lines measured at tau; at least 3 lines). The sex and age filters apply to the external
   sites; the subject filter does not. The age slider covers our ages and the external ones. No_PNS are drawn as one
   triangle per rise time with the number of subjects; external thresholds get the same small horizontal jitter as our

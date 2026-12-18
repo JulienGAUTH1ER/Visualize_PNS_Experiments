@@ -7,13 +7,14 @@ only runs when the button is pressed.
 """
 from __future__ import annotations
 
+import re
 import tempfile
 import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from dash import Dash, Input, Output, State, dash_table, dcc, html, no_update
+from dash import MATCH, Dash, Input, Output, State, dash_table, dcc, html, no_update
 
 from .figures import axes_figure, variant_figure, add_berkeley, add_mean_threshold_lines, add_scaled_simulation, add_simulation_mean, add_simulations, line_figure, subject_curves_figure, subject_lines_figure
 from .state import Dataset, make_selection
@@ -29,6 +30,8 @@ VIEW_NAMES = [n for n, _ in VIEW]
 SEVERAL_AXES_TABS = ("line",)          # tabs that can overlay several axes; the others need a single axis
 
 BOX = {"border": "1px solid #e5e7eb", "borderRadius": "8px", "padding": "8px 10px", "marginBottom": "10px"}
+HINT = {"fontSize": "12px", "color": "#6b7280"}
+SUMMARY = {"cursor": "pointer", "fontSize": "14px", "fontWeight": 600, "color": "#374151", "userSelect": "none"}
 H = {"margin": "0 0 6px 0", "fontSize": "13px", "textTransform": "uppercase", "color": "#6b7280", "letterSpacing": "0.04em"}
 SLIDER_TIP = {"placement": "bottom", "always_visible": True}
 
@@ -99,7 +102,7 @@ def _line_view(ds: Dataset, sel, v):
 
 
 def _scale(ds: Dataset, sel, v):
-    """Single scale factor of the Display options (None when off): dict(result, curve on this axis, label, subjects)."""
+    """Single scale factor of the sidebar (None when off): dict(result, curve on this axis, label, subjects)."""
     from ..berkeley import select_berkeley_subjects
     from ..scale_factor import SAME_SEX, scaled_curve
     ref = v.get("scale_ref")
@@ -136,7 +139,7 @@ def _scale(ds: Dataset, sel, v):
 
 
 def _add_sim_overlay(fig, ds: Dataset, axis: str, v) -> dict:
-    """Simulation overlay of the Display box (lowest threshold per ticked body model, mean of the models), shared by
+    """Simulation overlay of the sidebar (lowest threshold per ticked body model, mean of the models), shared by
     the Threshold line and Subjects tabs; the y range grows to show it. Returns {"sim": ..., "sim_mean": ...} (only
     the keys that were asked for)."""
     r = {}
@@ -156,9 +159,9 @@ def _add_sim_overlay(fig, ds: Dataset, axis: str, v) -> dict:
 
 
 def _ext_sites(ds: Dataset, v) -> list:
-    """External sites ticked in the Display box (default: every site when the value was never set)."""
-    picked = v.get("ext_sites")
-    return [s for s in (ds.external_sites() if picked is None else picked) if s in ds.external_sites()]
+    """External sites picked in the sidebar (every site when the control is absent; none when it is cleared)."""
+    picked = ds.external_sites() if "ext_sites" not in v else (v.get("ext_sites") or [])
+    return [s for s in picked if s in ds.external_sites()]
 
 
 def _add_external_overlay(fig, ds: Dataset, axis: str, v) -> dict:
@@ -406,7 +409,7 @@ def _berk_children(an, axis: str, berk_axes, site: str = "Berkeley") -> list:
 
 
 def _scale_children(sc: dict, axis: str) -> list:
-    """Single scale factor: value, equations, per-axis errors (option “Scale factor” of the Display box)."""
+    """Single scale factor: value, equations, per-axis errors (option “Scale factor” of the sidebar)."""
     from ..scale_factor import EQUATIONS
     res = sc["result"]
     pool = ("every threshold of every subject is one point" if res["pool"] == "subjects" else
@@ -646,124 +649,141 @@ def create_app(cfg) -> Dash:
     spec0 = ds.base_spec
     app = Dash(__name__, title="PNS GLM explorer", suppress_callback_exceptions=False)
 
-    def lab(text, comp):
-        return html.Div([html.Div(text, style={"fontSize": "12px", "color": "#4b5563", "marginBottom": "2px"}), comp],
-                        style={"marginBottom": "8px"})
+    def lab(text, comp, hint=None):
+        parts = [html.Div(text, style={"fontSize": "12px", "color": "#4b5563", "marginBottom": "2px"}), comp]
+        if hint:
+            parts.append(html.Div(hint, style=HINT))
+        slider = isinstance(comp, (dcc.Slider, dcc.RangeSlider))      # value labels drawn below the slider
+        return html.Div(parts, style={"marginBottom": "30px" if slider else "8px"})
 
+    def section(title, children, open_=False, note=None):
+        """Collapsible box of the sidebar (click the title to open / close it). The open state is kept by Dash (a
+        native <details> would close again whenever the app re-renders the sidebar)."""
+        key = re.sub(r"\W+", "_", title.lower()).strip("_")
+        head = [html.Span("▾ " if open_ else "▸ ", id={"type": "sec_arrow", "index": key}), html.Span(title)]
+        if note:
+            head.append(html.Span(f"  {note}", style={"fontWeight": 400, "fontSize": "12px", "color": "#9ca3af"}))
+        return html.Div([html.Div(head, id={"type": "sec_head", "index": key}, n_clicks=0, style=SUMMARY),
+                         html.Div(children, id={"type": "sec_body", "index": key},
+                                  style={"marginTop": "8px", "display": "block" if open_ else "none"})], style=BOX)
+
+    def multi(id_, options, value, placeholder="none"):
+        return dcc.Dropdown(id=id_, options=options, value=value, multi=True, placeholder=placeholder)
+
+    def single(id_, options, value):
+        return dcc.Dropdown(id=id_, options=options, value=value, clearable=False, searchable=False)
+
+    sims = ds.simulation_models()
+    sites = ds.external_sites()
+    no_berk = not len(ds.berk)
     sidebar = html.Div([
-        html.H3("PNS GLM explorer", style={"margin": "0 0 8px 0"}),
-        html.Div([html.H4("Data", style=H),
-                  html.Button("Reload data from disk", id="reload", n_clicks=0),
-                  html.Div(id="data_info", style={"fontSize": "12px", "color": "#6b7280", "marginTop": "4px"})], style=BOX),
-        html.Div([html.H4("Subjects", style=H),
-                  lab("Subjects (empty = all)", dcc.Dropdown(id="subjects", multi=True, placeholder="all subjects")),
-                  lab("Sex", dcc.Checklist(id="sexes", options=["F", "M"], value=["F", "M"], inline=True)),
-                  lab("Age range (years)", dcc.RangeSlider(id="age_range", min=0, max=100, step=1, value=[0, 100],
-                                                          tooltip=SLIDER_TIP, marks=None))], style=BOX),
+        html.H3("PNS GLM explorer", style={"margin": "0 0 4px 0"}),
+        html.Div("Click a section title to open or close it.", style=dict(HINT, marginBottom="10px")),
+        section("Data", [html.Button("Reload data from disk", id="reload", n_clicks=0),
+                         html.Div(id="data_info", style=dict(HINT, marginTop="4px"))], open_=True),
+        section("Subjects", [
+            lab("Subjects", dcc.Dropdown(id="subjects", multi=True, placeholder="all subjects")),
+            lab("Sex", multi("sexes", ["F", "M"], ["F", "M"], placeholder="both")),
+            lab("Age range (years)", dcc.RangeSlider(id="age_range", min=0, max=100, step=1, value=[0, 100],
+                                                    tooltip=SLIDER_TIP, marks=None))], open_=True),
         html.Div(id="grp_line", children=[
-        html.Div([html.H4("Axis", style=H),
-                  lab("Gradient axis (pick several to overlay them)",
-                      dcc.Dropdown(id="axis", multi=True, placeholder="pick an axis")),
-                  html.Div(id="box_cmp", style={"display": "none"}, children=lab(
-                      "Several axes (Threshold line tab)",
-                      dcc.Checklist(id="cmp_show", value=["thresholds", "means"],
-                                    options=[{"label": " thresholds", "value": "thresholds"},
-                                             {"label": " mean lines", "value": "means"},
-                                             {"label": " subject lines", "value": "subject_lines"},
-                                             {"label": " α × simulation", "value": "alpha"}])))], style=BOX),
-        html.Div([html.H4("Model", style=H),
-                  lab("Covariates in the model", dcc.Checklist(
-                      id="covariates", options=[{"label": "age", "value": "age"}, {"label": "sex", "value": "sex"},
-                                                {"label": "BMI", "value": "bmi"}],
-                      value=list(spec0.covariates), inline=True)),
-                  dcc.Checklist(id="interactions", options=[{"label": " covariate × rise-time terms", "value": "yes"}],
-                                value=["yes"] if spec0.tau_interactions else []),
-                  lab("Type", dcc.RadioItems(id="model", options=[{"label": " logistic GLM", "value": "glm"},
-                                                                   {"label": " mixed (random intercept)", "value": "mixed"}],
-                                             value="mixed" if spec0.random_intercept else "glm")),
-                  lab("Penalty (GLM)", dcc.Dropdown(id="penalty", options=["firth", "auto", "none"], value=spec0.penalty,
-                                                    clearable=False))], style=BOX),
-        html.Div([html.H4("Covariate values of the line", style=H),
-                  html.Div(id="box_age", children=lab("Age (years)", dcc.Slider(id="age", min=0, max=100, step=1, value=30,
-                                                                                tooltip=SLIDER_TIP, marks=None))),
-                  html.Div(id="box_bmi", children=lab("BMI (kg/m²)", dcc.Slider(id="bmi", min=10, max=45, step=0.5, value=24,
-                                                                                tooltip=SLIDER_TIP, marks=None))),
-                  html.Div(id="box_sex", children=lab("Sex", dcc.Dropdown(id="sex", options=["F", "M"], value="F",
-                                                                          clearable=False))),
-                  html.Div(id="cov_hint", style={"fontSize": "12px", "color": "#6b7280"})], style=BOX),
-        html.Div([html.H4("Display", style=H),
-                  dcc.Checklist(id="show", options=[{"label": " pulses", "value": "pulses"},
-                                                    {"label": " jitter", "value": "jitter"},
-                                                    {"label": " individual G50", "value": "sessions"},
-                                                    {"label": " uncertainty band", "value": "band"},
-                                                    {"label": " mean threshold line of the subjects", "value": "mean"}],
-                                value=["pulses", "jitter", "sessions", "band"]),
-                  lab("Subject lines shown", dcc.Checklist(id="methods", options=[{"label": " mixed", "value": "mixed"},
-                                                                                  {"label": " separate", "value": "separate"}],
-                                                           value=["mixed", "separate"], inline=True)),
-                  lab("Subject view (highlight + 0/1 curves)", dcc.Dropdown(id="subj_view", placeholder="none")),
-                  lab("Simulations (lowest threshold, Threshold line and Subjects tabs)",
-                      dcc.Checklist(id="sim_models", options=ds.simulation_models(), value=[], inline=True)),
-                  dcc.Checklist(id="sim_mean", value=[],
-                                options=[{"label": " mean of the models (" + " + ".join(ds.simulation_models()) + ")",
-                                          "value": "mean", "disabled": len(ds.simulation_models()) < 2}]),
-                  html.Div("" if ds.simulation_models() else "No simulation: run `python -m pns_glm.cli import-simulations`.",
-                           style={"fontSize": "12px", "color": "#6b7280"}),
-                  lab("External sites (Threshold line and Subjects tabs)", dcc.Checklist(
-                      id="ext_sites", value=ds.external_sites()[:1], inline=True,
-                      options=[{"label": f" {s} ({', '.join(ds.berkeley_axes(s))})", "value": s}
-                               for s in ds.external_sites()])),
-                  lab("External data shown", dcc.Checklist(
-                      id="berk_show", value=[],
-                      options=[{"label": " thresholds and No_PNS", "value": "points", "disabled": not len(ds.berk)},
-                               {"label": " subject lines", "value": "lines", "disabled": not len(ds.berk)},
-                               {"label": " mean line + 25-75 % band", "value": "mean", "disabled": not len(ds.berk)},
-                               {"label": " compare with our data (tables)", "value": "compare",
-                                "disabled": not len(ds.berk)}])),
-                  html.Div("" if len(ds.berk) else "No external data: see berkeley.dir and external_sites in config.yaml.",
-                           style={"fontSize": "12px", "color": "#6b7280"}),
-                  lab("Scale factor α = measured / simulated (Threshold line tab)", dcc.Dropdown(
-                      id="scale_ref", placeholder="off",
-                      options=[{"label": m, "value": m} for m in ds.simulation_models()]
-                      + ([{"label": "mean of the models", "value": "mean"}] if len(ds.simulation_models()) > 1 else [])
-                      + ([{"label": "model of each subject's sex", "value": "same_sex"}]
-                         if len(ds.simulation_models()) > 1 else []))),
-                  lab("Estimate of α", dcc.RadioItems(
-                      id="scale_method", value="geometric",
-                      options=[{"label": " geometric mean (sessions without a threshold left out)", "value": "geometric"},
-                               {"label": " censored (Tobit: uses them)", "value": "censored"}])),
-                  lab("Measured data used for α", dcc.RadioItems(
-                      id="scale_source", value="ours",
-                      options=[{"label": " ours", "value": "ours"}]
-                      + [{"label": f" {s} (X, Y, Z)", "value": s} for s in ds.external_sites()]
-                      + [{"label": " ours + every external site", "value": "both", "disabled": not len(ds.berk)}])),
-                  lab("Axes used to estimate α", dcc.Checklist(
-                      id="scale_axes", options=ds.simulation_axes(), inline=True,
-                      value=ds.simulation_axes())),          # default: every axis both simulated and measured
-                  lab("Measured points", dcc.RadioItems(
-                      id="scale_pool", value="subjects",
-                      options=[{"label": " every subject's thresholds", "value": "subjects"},
-                               {"label": " mean of the subjects", "value": "mean"}]))], style=BOX),
+        section("Axis", [
+            lab("Gradient axis", dcc.Dropdown(id="axis", multi=True, placeholder="pick an axis"),
+                "Pick several axes to overlay them."),
+            html.Div(id="box_cmp", style={"display": "none"}, children=lab(
+                "Shown for the overlaid axes",
+                multi("cmp_show", [{"label": "thresholds", "value": "thresholds"},
+                                   {"label": "mean lines", "value": "means"},
+                                   {"label": "subject lines", "value": "subject_lines"},
+                                   {"label": "α × simulation", "value": "alpha"}], ["thresholds", "means"])))],
+            open_=True),
+        section("Our data on the figure", [
+            lab("Shown", multi("show", [{"label": "pulses", "value": "pulses"},
+                                        {"label": "jitter of the pulses", "value": "jitter"},
+                                        {"label": "individual G50", "value": "sessions"},
+                                        {"label": "uncertainty band", "value": "band"},
+                                        {"label": "mean threshold line of the subjects", "value": "mean"}],
+                               ["pulses", "jitter", "sessions", "band"])),
+            lab("Subject lines (Subjects tab)", multi("methods", [{"label": "mixed", "value": "mixed"},
+                                                                  {"label": "separate", "value": "separate"}],
+                                                      ["mixed", "separate"])),
+            lab("Highlighted subject (Subjects tab: 0/1 curves)", dcc.Dropdown(id="subj_view", placeholder="none"))],
+            open_=True),
+        section("Simulations", [
+            lab("Models (lowest simulated threshold)", multi("sim_models", sims, [], placeholder="none shown"),
+                None if sims else "No simulation: run `python -m pns_glm.cli import-simulations`."),
+            dcc.Checklist(id="sim_mean", value=[],
+                          options=[{"label": " mean of the models (" + " + ".join(sims) + ")",
+                                    "value": "mean", "disabled": len(sims) < 2}])],
+            note="Threshold line and Subjects tabs"),
+        section("External sites", [
+            lab("Sites", multi("ext_sites", sites, sites[:1], placeholder="no site"),
+                "No external data: see berkeley.dir and external_sites in config.yaml." if no_berk else
+                " · ".join(f"{s}: {', '.join(ds.berkeley_axes(s))}" for s in sites)),
+            lab("Shown", multi("berk_show", [{"label": "thresholds and No_PNS", "value": "points"},
+                                             {"label": "subject lines", "value": "lines"},
+                                             {"label": "mean line", "value": "mean"},
+                                             {"label": "25-75 % band of the subject lines", "value": "band"},
+                                             {"label": "compare with our data (tables)", "value": "compare"}],
+                               [], placeholder="nothing shown"))],
+            note=", ".join(sites)),
+        section("Scale factor α (simulation → measurement)", [
+            lab("Reference simulation", dcc.Dropdown(
+                id="scale_ref", placeholder="off",
+                options=[{"label": m, "value": m} for m in sims]
+                + ([{"label": "mean of the models", "value": "mean"}] if len(sims) > 1 else [])
+                + ([{"label": "model of each subject's sex", "value": "same_sex"}] if len(sims) > 1 else [])),
+                "Threshold line tab. Pick a reference to compute α."),
+            lab("Measured data used", single("scale_source",
+                                             [{"label": "ours", "value": "ours"}]
+                                             + [{"label": f"{s} (X, Y, Z)", "value": s} for s in sites]
+                                             + [{"label": "ours + every external site", "value": "both",
+                                                 "disabled": no_berk}], "ours")),
+            lab("Axes used", multi("scale_axes", ds.simulation_axes(), ds.simulation_axes(), placeholder="no axis")),
+            lab("Measured points", single("scale_pool", [{"label": "every subject's thresholds", "value": "subjects"},
+                                                         {"label": "mean of the subjects", "value": "mean"}],
+                                          "subjects")),
+            lab("Estimate", single("scale_method",
+                                   [{"label": "geometric mean (no-threshold sessions left out)", "value": "geometric"},
+                                    {"label": "censored, Tobit (uses them)", "value": "censored"}], "geometric"))]),
         ]),
-        html.Div([html.H4("Uncertainty (bootstrap on demand)", style=H),
-                  lab("Replicates", dcc.Input(id="n_boot", type="number", min=20, step=10,
-                                              value=max(ds.n_boot_default, 20), style={"width": "90px"})),
-                  html.Div(id="row_boot_line", children=[
-                      html.Div("Threshold line: subjects are resampled and the model refitted.",
-                               style={"fontSize": "12px", "color": "#6b7280", "marginBottom": "4px"}),
-                      html.Button("Compute bootstrap", id="boot_btn", n_clicks=0),
-                      dcc.Loading(html.Div(id="boot_status", style={"fontSize": "12px", "marginTop": "6px",
-                                                                    "minHeight": "18px"}), type="dot")])],
-                 style=BOX),
-        html.Div([html.H4("Export", style=H),
-                  dcc.Dropdown(id="fmt", options=["png", "svg", "pdf"], value="png", clearable=False,
-                               style={"width": "90px", "display": "inline-block", "marginRight": "6px"}),
-                  html.Button("Figure", id="dl_fig"), html.Button("Interactive HTML", id="dl_html", style={"marginLeft": "6px"}),
-                  html.Div(html.Button("Parameters + curves (ZIP)", id="dl_zip"), style={"marginTop": "6px"}),
-                  html.Div(id="export_msg", style={"fontSize": "12px", "color": "#92400e", "marginTop": "4px"}),
-                  dcc.Download(id="dl_fig_data"), dcc.Download(id="dl_html_data"), dcc.Download(id="dl_zip_data")], style=BOX),
+        section("Model", [
+            lab("Type", single("model", [{"label": "logistic GLM", "value": "glm"},
+                                         {"label": "mixed (random intercept)", "value": "mixed"}],
+                               "mixed" if spec0.random_intercept else "glm")),
+            lab("Covariates", multi("covariates", [{"label": "age", "value": "age"}, {"label": "sex", "value": "sex"},
+                                                   {"label": "BMI", "value": "bmi"}],
+                                    list(spec0.covariates), placeholder="none")),
+            dcc.Checklist(id="interactions", options=[{"label": " covariate × rise-time terms", "value": "yes"}],
+                          value=["yes"] if spec0.tau_interactions else []),
+            lab("Penalty (GLM)", single("penalty", ["firth", "auto", "none"], spec0.penalty))]),
+        section("Covariate values of the line", [
+            html.Div(id="box_age", children=lab("Age (years)", dcc.Slider(id="age", min=0, max=100, step=1, value=30,
+                                                                          tooltip=SLIDER_TIP, marks=None))),
+            html.Div(id="box_bmi", children=lab("BMI (kg/m²)", dcc.Slider(id="bmi", min=10, max=45, step=0.5, value=24,
+                                                                          tooltip=SLIDER_TIP, marks=None))),
+            html.Div(id="box_sex", children=lab("Sex", single("sex", ["F", "M"], "F"))),
+            html.Div(id="cov_hint", style=HINT)]),
+        section("Uncertainty (bootstrap)", [
+            lab("Replicates", dcc.Input(id="n_boot", type="number", min=20, step=10,
+                                        value=max(ds.n_boot_default, 20), style={"width": "90px"})),
+            html.Div(id="row_boot_line", children=[
+                html.Div("Threshold line: subjects are resampled and the model refitted.",
+                         style=dict(HINT, marginBottom="4px")),
+                html.Button("Compute bootstrap", id="boot_btn", n_clicks=0),
+                dcc.Loading(html.Div(id="boot_status", style={"fontSize": "12px", "marginTop": "6px",
+                                                              "minHeight": "18px"}), type="dot")])]),
+        section("Export", [
+            dcc.Dropdown(id="fmt", options=["png", "svg", "pdf"], value="png", clearable=False,
+                         style={"width": "90px", "display": "inline-block", "marginRight": "6px",
+                                "verticalAlign": "middle"}),
+            html.Button("Figure", id="dl_fig"), html.Button("Interactive HTML", id="dl_html", style={"marginLeft": "6px"}),
+            html.Div(html.Button("Parameters + curves (ZIP)", id="dl_zip"), style={"marginTop": "6px"}),
+            html.Div(id="export_msg", style={"fontSize": "12px", "color": "#92400e", "marginTop": "4px"}),
+            dcc.Download(id="dl_fig_data"), dcc.Download(id="dl_html_data"), dcc.Download(id="dl_zip_data")],
+            open_=True),
         dcc.Store(id="version", data=0), dcc.Store(id="boot_tick", data=0),
-    ], style={"width": "330px", "minWidth": "330px", "padding": "12px", "overflowY": "auto", "height": "100vh",
+    ], style={"width": "340px", "minWidth": "340px", "padding": "12px", "overflowY": "auto", "height": "100vh",
               "boxSizing": "border-box", "background": "#fafafa", "borderRight": "1px solid #e5e7eb"})
 
     main = html.Div([
@@ -774,6 +794,16 @@ def create_app(cfg) -> Dash:
     ], style={"flex": 1, "padding": "12px 18px", "overflowY": "auto", "height": "100vh", "boxSizing": "border-box"})
 
     app.layout = html.Div([sidebar, main], style={"display": "flex", "fontFamily": "Segoe UI, Arial, sans-serif"})
+
+    # ---- collapsible sidebar sections (in the browser: no round trip)
+    app.clientside_callback(
+        """function(n, st) {
+            if (!n) { return [window.dash_clientside.no_update, window.dash_clientside.no_update]; }
+            const show = (st || {}).display === "none";
+            return [Object.assign({}, st, {display: show ? "block" : "none"}), show ? "▾ " : "▸ "];
+        }""",
+        Output({"type": "sec_body", "index": MATCH}, "style"), Output({"type": "sec_arrow", "index": MATCH}, "children"),
+        Input({"type": "sec_head", "index": MATCH}, "n_clicks"), State({"type": "sec_body", "index": MATCH}, "style"))
 
     # ---- (re)load data: axis list, slider bounds
     @app.callback(Output("axis", "options"), Output("axis", "value"),

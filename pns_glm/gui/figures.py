@@ -160,7 +160,7 @@ def add_berkeley(fig, an: dict, show, x_max: float, jitter: bool = True) -> go.F
     (Berkeley orange, Erlangen teal). show: 'points' = thresholds (semi-transparent circles)
     and No_PNS (open triangles at the highest gradient reachable); 'lines' = each subject's threshold line over its
     measured rise times (thin, transparent); 'mean' = mean line (thick, solid over the common measured range, dashed
-    elsewhere) and 25-75 % band of the subjects' lines."""
+    elsewhere); 'band' = 25-75 % band of the subjects' lines."""
     from ..berkeley import censored_counts, site_colour
     site = an.get("site") or "Berkeley"
     col = site_colour(site)
@@ -172,7 +172,7 @@ def add_berkeley(fig, an: dict, show, x_max: float, jitter: bool = True) -> go.F
 
     def hover(d):
         return np.stack([d["subject"], d["sex"].fillna(""), d["age_years"].round(0), d["location"].fillna("")], axis=-1)
-    if "mean" in show and an.get("band") is not None and an["band"]["lo_mTm"].notna().any():
+    if "band" in show and an.get("band") is not None and an["band"]["lo_mTm"].notna().any():
         b = an["band"].dropna(subset=["lo_mTm"])
         fig.add_trace(go.Scatter(x=b["tau_us"], y=b["hi_mTm"], mode="lines", line=dict(width=0), hoverinfo="skip",
                                  legendgroup=f"{site}_band", showlegend=False))

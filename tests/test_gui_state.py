@@ -156,6 +156,12 @@ class TestGuiState(unittest.TestCase):
         self.assertTrue(band.loc[band["tau_us"] <= 300, "lo_mTm"].notna().all())    # lines measured 100-300 us
         self.assertTrue(band.loc[band["tau_us"] > 300, "lo_mTm"].isna().all())      # 500 us: only a No_PNS
         self.assertEqual(len(d.berkeley_analysis("X", sexes=["F"])["subjects"]), 2)
+        import plotly.graph_objects as go
+        from pns_glm.gui.figures import add_berkeley
+        names = lambda show: [t.name or "" for t in add_berkeley(go.Figure(), an, show, 600).data]
+        self.assertFalse(any("25-75" in n for n in names({"mean"})))         # mean line alone: no band
+        self.assertTrue(any("mean line" in n for n in names({"mean"})))
+        self.assertTrue(any("25-75" in n for n in names({"band"})))
         self.assertGreaterEqual(d.ranges()["age"][1], 70)                # age slider covers Berkeley ages
         self.assertEqual(len(d.berkeley_analysis("X", age_range=(35, 75))["subjects"]), 3)
         # scale factor from Berkeley / both sources
